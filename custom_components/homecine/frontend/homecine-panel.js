@@ -459,6 +459,8 @@ class HomeCinePanel extends HTMLElement {
   // ── Pages ────────────────────────────────────────────────────────────────
 
   _open(page, root = false) {
+    // Sur téléphone, un volet couvre toute la page.
+    if (this.hasAttribute("narrow")) this._queue.hidden = this._picker.hidden = true;
     // Gardé pour « Retour » : la liste déjà chargée, à la même hauteur.
     this._stack.at(-1).saved = { nodes: [...this._main.childNodes], scroll: this._main.scrollTop };
     this._stack = root ? [page] : [...this._stack, page];
@@ -746,7 +748,10 @@ const STYLE = `
   --bg: #111113; --panel: #18181b; --raised: #27272a; --line: #2e2e33;
   --text: #f4f4f5; --muted: #a1a1aa; --accent: #00dc82; --on-accent: #052e16; --danger: #f87171;
   color-scheme: dark; scrollbar-color: #52525b transparent;
-  display: block; height: 100%; background: var(--bg); color: var(--text);
+  /* Hauteur de l'écran, moins les marges de sécurité que HA ajoute autour : son cadre n'a pas
+     de hauteur fixe, avec 100% la barre de lecture suivait la longueur de la page. */
+  display: block; background: var(--bg);
+  height: calc(100dvh - var(--safe-area-inset-top, 0px) - var(--safe-area-inset-bottom, 0px)); color: var(--text);
   font: 14px/1.4 var(--ha-font-family-body, "Public Sans", Roboto, system-ui, sans-serif);
 }
 :host([light]) {
