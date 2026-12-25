@@ -1,0 +1,280 @@
+"""Client de HomeCine-Serv : WebSocket `/lecteur-live`, et API REST (jeton, pochettes)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+import logging
+import time
+from typing import Any
+from urllib.parse import quote
+
+import aiohttp
+from yarl import URL
+
+_LOGGER = logging.getLogger(__name__)
+
+# Le serveur interroge chaque lecteur (jusqu'à 2 s chacun) avant d'envoyer Lecteur.Init.
+INIT_TIMEOUT = 30
+RECONNECT_DELAY = 5
+# Le serveur envoie un ping toutes les 30 s : au-delà, la connexion est morte.
+SILENCE_TIMEOUT = 45
+SEEK_TOLERANCE_MS = 2000
+
+HEARTBEAT_KEYS = ("alive", "playing", "paused", "volume", "device_type", "supports_volume")
+
+
+class HomeCineError(Exception):
+    """Serveur injoignable ou réponse inattendue."""
+
+
+class HomeCineAuthError(HomeCineError):
+    """Jeton refusé."""
+
+
+def is_progressing(player: dict[str, Any]) -> bool:
+    """FilePlayer garde `playing` à vrai en pause : `paused` tranche."""
+    return bool(player.get("playing")) and not player.get("paused")
+
+
+class HomeCineRateLimitError(HomeCineError):
+    """Trop d'échecs de connexion."""
+
+
+class HomeCineUnsupportedError(HomeCineError):
+    """Serveur sans jeton longue durée."""
+
+
+class HomeCineApi:
+    """Connexion à un compte, pour créer ou révoquer un jeton longue durée.
+
+    `session` ne doit pas garder les cookies : le serveur préfère le cookie TOKEN
+    de `/login` à l'en-tête Authorization.
+    """
+
+    def __init__(self, session: aiohttp.ClientSession, host: str, port: int) -> None:
+        self._session = session
+        self._url = URL.build(scheme="http", host=host, port=port)
+
+    async def _post(
+        self, path: str, token: str | None = None, body: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        try:
+            async with self._session.post(
+                self._url.join(URL(path)),
+                headers=headers,
+                json=body or {},
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                if resp.status in (401, 403):
+                    raise HomeCineAuthError("identifiants refusés")
+                if resp.status == 429:
+                    raise HomeCineRateLimitError("trop d'essais")
+                if resp.status == 404:
+                    raise HomeCineUnsupportedError(f"{path} inconnu du serveur")
+                if resp.status >= 400:
+                    raise HomeCineError(f"réponse {resp.status} de {path}")
+                return await resp.json()
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise HomeCineError(f"API injoignable ({type(err).__name__})") from err
+
+    async def login(self, email: str, password: str) -> str:
+        """Jeton de session, valable 15 minutes."""
+        reply = await self._post("/login", body={"email": email, "password": password})
+        return reply["access_token"]
+
+    async def create_token(self, access_token: str, name: str, password: str) -> str:
+        """Jeton longue durée ; le serveur redemande le mot de passe."""
+        reply = await self._post(
+            "/user/tokens", access_token, {"name": name, "password": password}
+        )
+        return reply["token"]
+
+    async def logout(self, token: str) -> None:
+        """Ferme la session, ou révoque le jeton longue durée."""
+        await self._post("/logout", token)
+
+
+class HomeCineClient:
+    """Une connexion, et l'état de tous les lecteurs."""
+
+    def __init__(
+        self, session: aiohttp.ClientSession, host: str, port: int, ws_port: int, token: str
+    ) -> None:
+        self._session = session
+        self._api = URL.build(scheme="http", host=host, port=port)
+        self._url = URL.build(scheme="ws", host=host, port=ws_port, path="/lecteur-live")
+        self._token = token
+        self._ws: aiohttp.ClientWebSocketResponse | None = None
+        self._listeners: list[Callable[[], None]] = []
+        self._state_requested = False
+        self.players: dict[int, dict[str, Any]] = {}
+
+    @property
+    def connected(self) -> bool:
+        return self._ws is not None and not self._ws.closed
+
+    def add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
+        self._listeners.append(listener)
+        return lambda: self._listeners.remove(listener)
+
+    def _notify(self) -> None:
+        for listener in list(self._listeners):
+            listener()
+
+    async def connect(self) -> None:
+        """Ouvre la connexion et attend l'état initial."""
+        try:
+            async with asyncio.timeout(INIT_TIMEOUT):
+                # Jeton en cookie et non en `?token=` : le serveur journalise les URL.
+                self._ws = await self._session.ws_connect(
+                    self._url,
+                    headers={"Cookie": f"TOKEN={quote(self._token, safe='')}"},
+                    timeout=aiohttp.ClientWSTimeout(ws_receive=SILENCE_TIMEOUT),
+                )
+                while not self._handle(await self._ws.receive_json()):
+                    pass
+        except HomeCineError:
+            await self.close()
+            raise
+        except (aiohttp.ClientError, TimeoutError, TypeError, ValueError) as err:
+            await self.close()
+            raise HomeCineError(f"connexion impossible ({type(err).__name__})") from err
+        except asyncio.CancelledError:
+            await self.close()
+            raise
+
+    async def close(self) -> None:
+        if self._ws is not None:
+            await self._ws.close()
+            self._ws = None
+
+    async def run(self) -> None:
+        """Écoute et se reconnecte, jusqu'à annulation ou refus du jeton."""
+        try:
+            while True:
+                if self._ws is not None:
+                    try:
+                        await self._listen(self._ws)
+                    except TimeoutError:
+                        _LOGGER.debug("Aucun signe de HomeCine depuis %s s", SILENCE_TIMEOUT)
+                    _LOGGER.info("Connexion à HomeCine perdue")
+                    await self.close()
+                    self._notify()
+                await asyncio.sleep(RECONNECT_DELAY)
+                try:
+                    await self.connect()
+                except HomeCineAuthError:
+                    raise
+                except HomeCineError as err:
+                    _LOGGER.debug("Reconnexion à HomeCine : %s", err)
+        finally:
+            await self.close()
+
+    async def _listen(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+        async for msg in ws:
+            if msg.type is not aiohttp.WSMsgType.TEXT:
+                continue
+            try:
+                self._handle(msg.json())
+            except ValueError:
+                _LOGGER.warning("Message illisible reçu de HomeCine")
+
+    async def cover(self, path: str) -> tuple[bytes | None, str | None]:
+        """Pochette servie par l'API (`/library/cover/…`), qui exige le jeton."""
+        try:
+            async with self._session.get(
+                self._api.join(URL(path)),
+                headers={"Authorization": f"Bearer {self._token}"},
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                if resp.status == 200:
+                    return await resp.read(), resp.content_type
+        except (aiohttp.ClientError, TimeoutError) as err:
+            _LOGGER.debug("Pochette indisponible : %s", type(err).__name__)
+        return None, None
+
+    async def send(self, method: str, **params: Any) -> None:
+        if self._ws is None or self._ws.closed:
+            raise HomeCineError("non connecté à HomeCine")
+        try:
+            await self._ws.send_json({"method": method, **params})
+        except (aiohttp.ClientError, ConnectionError) as err:
+            raise HomeCineError("commande non envoyée") from err
+
+    def _handle(self, msg: Any) -> bool:
+        """Applique un message ; vrai si c'est l'état initial."""
+        if not isinstance(msg, dict):
+            return False
+        method = msg.get("method")
+
+        if method == "Lecteur.AuthError":
+            # Base du serveur indisponible : le jeton n'y est pour rien.
+            if msg.get("reason") == "unavailable":
+                raise HomeCineError("authentification indisponible côté serveur")
+            raise HomeCineAuthError(msg.get("reason") or "jeton refusé")
+
+        if method == "Lecteur.Init":
+            self._state_requested = False
+            self.players = {p["id"]: self._stamp(p) for p in msg.get("lecteurs", [])}
+            self._notify()
+            return True
+
+        if method == "Lecteur.Update":
+            self.players[msg["id"]] = self._stamp(msg["data"])
+            self._notify()
+        elif method == "Lecteur.Heartbeat":
+            self._heartbeat(msg.get("lecteurs", []))
+        elif method == "Lecteur.Error":
+            _LOGGER.warning("HomeCine, lecteur %s : %s", msg.get("id"), msg.get("error"))
+        return False
+
+    @staticmethod
+    def _stamp(player: dict[str, Any]) -> dict[str, Any]:
+        # Heure locale : l'horloge du serveur peut différer (`temp.updated_at`).
+        return {**player, "position_at": time.time()}
+
+    def _heartbeat(self, entries: list[dict[str, Any]]) -> None:
+        """Reçu chaque seconde : ne prévient HA que si quelque chose a bougé."""
+        seen = {entry["id"] for entry in entries}
+        if seen - self.players.keys() and not self._state_requested and self._ws:
+            # Lecteur créé après la connexion : le battement n'a ni son nom ni son type.
+            self._state_requested = True
+            asyncio.get_running_loop().create_task(self._request_state())
+
+        changed = False
+        for gone in self.players.keys() - seen:
+            del self.players[gone]
+            changed = True
+        for entry in entries:
+            player = self.players.get(entry["id"])
+            if player is None or not self._differs(player, entry):
+                continue
+            update = {key: entry.get(key) for key in HEARTBEAT_KEYS}
+            self.players[entry["id"]] = self._stamp(
+                {**player, **update, "temp": entry.get("temp")}
+            )
+            changed = True
+        if changed:
+            self._notify()
+
+    async def _request_state(self) -> None:
+        try:
+            await self.send("Lecteur.GetState")
+        except HomeCineError:
+            self._state_requested = False
+
+    @staticmethod
+    def _differs(player: dict[str, Any], entry: dict[str, Any]) -> bool:
+        if any(player.get(key) != entry.get(key) for key in HEARTBEAT_KEYS):
+            return True
+        old, new = player.get("temp") or {}, entry.get("temp") or {}
+        if old.get("duration_ms") != new.get("duration_ms"):
+            return True
+        before, after = old.get("position_ms"), new.get("position_ms")
+        if before is None or after is None:
+            return before is not after
+        if is_progressing(player):
+            before += (time.time() - player["position_at"]) * 1000
+        return abs(after - before) > SEEK_TOLERANCE_MS

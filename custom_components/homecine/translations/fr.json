@@ -1,0 +1,53 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "HomeCine",
+        "description": "Comment se connecter au serveur HomeCine ?",
+        "menu_options": {
+          "account": "E-mail et mot de passe",
+          "token": "Jeton déjà créé"
+        }
+      },
+      "reauth": {
+        "title": "Accès refusé",
+        "description": "Le serveur HomeCine n'accepte plus le jeton. Choisissez comment vous reconnecter.",
+        "menu_options": {
+          "account": "E-mail et mot de passe",
+          "token": "Jeton déjà créé"
+        }
+      },
+      "account": {
+        "title": "E-mail et mot de passe",
+        "description": "Home Assistant crée un jeton valable 1 an pour ce compte. Le mot de passe n'est pas conservé.",
+        "data": {
+          "host": "Adresse IP",
+          "port": "Port de l'API",
+          "ws_port": "Port temps réel (WebSocket)",
+          "email": "E-mail",
+          "password": "Mot de passe"
+        }
+      },
+      "token": {
+        "title": "Jeton déjà créé",
+        "data": {
+          "host": "Adresse IP",
+          "port": "Port de l'API",
+          "ws_port": "Port temps réel (WebSocket)",
+          "token": "Jeton d'accès"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Connexion impossible : vérifiez l'IP et les ports",
+      "invalid_auth": "Accès refusé par le serveur",
+      "invalid_host": "Adresse invalide : saisissez l'IP seule, sans http://",
+      "too_many_attempts": "Trop d'essais : réessayez dans 15 minutes",
+      "unsupported": "Ce serveur ne sait pas créer de jeton longue durée : mettez HomeCine-Serv à jour"
+    },
+    "abort": {
+      "already_configured": "Ce serveur est déjà configuré",
+      "reauth_successful": "Accès rétabli"
+    }
+  }
+}

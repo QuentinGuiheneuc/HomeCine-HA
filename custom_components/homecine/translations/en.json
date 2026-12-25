@@ -1,0 +1,53 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "HomeCine",
+        "description": "How do you want to connect to the HomeCine server?",
+        "menu_options": {
+          "account": "Email and password",
+          "token": "Existing token"
+        }
+      },
+      "reauth": {
+        "title": "Access denied",
+        "description": "The HomeCine server no longer accepts the token. Choose how to reconnect.",
+        "menu_options": {
+          "account": "Email and password",
+          "token": "Existing token"
+        }
+      },
+      "account": {
+        "title": "Email and password",
+        "description": "Home Assistant creates a token valid for 1 year for this account. The password is not stored.",
+        "data": {
+          "host": "IP address",
+          "port": "API port",
+          "ws_port": "Real-time port (WebSocket)",
+          "email": "Email",
+          "password": "Password"
+        }
+      },
+      "token": {
+        "title": "Existing token",
+        "data": {
+          "host": "IP address",
+          "port": "API port",
+          "ws_port": "Real-time port (WebSocket)",
+          "token": "Access token"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect: check the IP address and ports",
+      "invalid_auth": "Access denied by the server",
+      "invalid_host": "Invalid address: enter the IP only, without http://",
+      "too_many_attempts": "Too many attempts: try again in 15 minutes",
+      "unsupported": "This server cannot create long-lived tokens: update HomeCine-Serv"
+    },
+    "abort": {
+      "already_configured": "This server is already configured",
+      "reauth_successful": "Access restored"
+    }
+  }
+}
