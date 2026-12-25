@@ -10,19 +10,28 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_TOKEN, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import (
     async_create_clientsession,
     async_get_clientsession,
 )
+from homeassistant.helpers.typing import ConfigType
 
 from .client import HomeCineApi, HomeCineAuthError, HomeCineClient, HomeCineError
-from .const import CONF_TOKEN_CREATED, CONF_WS_PORT
+from .const import CONF_TOKEN_CREATED, CONF_WS_PORT, DOMAIN
+from .panel import async_hide_panel, async_setup_api, async_show_panel
 
 _LOGGER = logging.getLogger(__name__)
 
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 PLATFORMS = [Platform.MEDIA_PLAYER]
 
 type HomeCineConfigEntry = ConfigEntry[HomeCineClient]
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    await async_setup_api(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: HomeCineConfigEntry) -> bool:
@@ -50,11 +59,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: HomeCineConfigEntry) -> 
     entry.async_on_unload(client.close)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_create_background_task(hass, listen(), "homecine")
+    await async_show_panel(hass)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: HomeCineConfigEntry) -> bool:
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+    if hass.config_entries.async_loaded_entries(DOMAIN) in ([], [entry]):
+        async_hide_panel(hass)
+    return True
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: HomeCineConfigEntry) -> None:

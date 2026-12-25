@@ -25,10 +25,24 @@ Puis, au choix :
 Il faut un HomeCine-Serv avec les jetons longue durée (`/user/tokens`). Quand le jeton expire ou est
 révoqué, Home Assistant redemande un accès, avec le même choix.
 
+## Page HomeCine
+
+L'intégration ajoute **HomeCine** dans la barre latérale : bibliothèque de toutes les sources,
+recherche, choix du lecteur, file d'attente et barre de lecture. Elle passe par la connexion de
+Home Assistant (HTTPS, accès à distance, application mobile) : le jeton HomeCine ne va jamais au
+navigateur.
+
+- Une source ne joue que sur un lecteur de son type : la page choisit le bon toute seule, et le
+  démarre s'il est arrêté.
+- « J'aime » et playlists maison sont ceux du compte HomeCine utilisé par l'intégration.
+- Tous les utilisateurs de Home Assistant y ont accès.
+- L'égaliseur, les appareils et les réglages restent dans FrontHome.
+
 ## Limites
 
+- La page ne montre que le premier serveur ajouté.
+
 - Aléatoire et répétition : seulement pour les lecteurs dont le serveur donne l'état (FilePlayer).
-- Un lecteur arrêté est affiché « éteint » ; le démarrer se fait dans HomeCine.
 - Connexion en `http://` et `ws://` seulement (pas de TLS) : le mot de passe
   et le jeton passent en clair, à garder sur le réseau local.
 

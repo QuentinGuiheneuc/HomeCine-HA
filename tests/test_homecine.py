@@ -8,6 +8,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.homecine import client as client_module
+from homeassistant.components.media_player import MediaPlayerEntityFeature as Feature
 from homeassistant.exceptions import HomeAssistantError
 
 SPOTIFY = {
@@ -49,6 +50,8 @@ class FauxServeur:
         async for msg in ws:
             data = msg.json()
             self.recus.append(data)
+            if data["method"] == "Lecteur.GetQueue":
+                await ws.send_json({"method": "Lecteur.Queue", "id": data["id"], "queue": [], "previous": []})
             if data["method"] == "Lecteur.GetState":
                 await ws.send_json({**init, "lecteurs": self.lecteurs})
         return ws
@@ -71,6 +74,17 @@ class FauxServeur:
             return web.json_response({"id": 1, "token": self.jeton, "expires_at": 1}, status=201)
         return web.json_response({"ok": True})
 
+    async def biblio(self, request):
+        assert request.headers["Authorization"] == "Bearer bon"
+        corps = await request.json() if request.can_read_body else None
+        self.appels.append((request.method, request.raw_path, corps))
+        if request.path.endswith("/start"):
+            await self.sockets[-1].send_json(
+                {"method": "Lecteur.Update", "id": 3, "data": {**LIGNE, "alive": True}})
+        if (corps or {}).get("id") == "panne":
+            return web.json_response({"error": "Spotify dit non"}, status=500)
+        return web.json_response({"items": [], "hasMore": False})
+
     async def pochette(self, request):
         assert request.headers["Authorization"] == "Bearer bon"
         return web.Response(body=b"image", content_type="image/jpeg")
@@ -86,6 +100,8 @@ async def serveur(monkeypatch):
     app = web.Application()
     app.router.add_get("/lecteur-live", faux.handler)
     app.router.add_get("/library/cover/default/track", faux.pochette)
+    app.router.add_route("*", "/library/{reste:.*}", faux.biblio)
+    app.router.add_put("/lecteur/{id}/{action}", faux.biblio)
     for chemin in ("/login", "/logout", "/user/tokens"):
         app.router.add_post(chemin, faux.api)
     async with TestServer(app) as srv:
@@ -185,7 +201,7 @@ async def test_etats(hass, entree):
     lecteur._player["track"] = {"cover_url": "data:image/jpeg;base64,aW1n"}
     assert await lecteur.async_get_media_image() == (b"img", "image/jpeg")
     assert fichiers.attributes["repeat"] == "all"
-    assert ligne.attributes["supported_features"] == 0
+    assert ligne.attributes["supported_features"] == Feature.TURN_ON | Feature.TURN_OFF
 
 
 async def test_commandes(hass, serveur, entree):
@@ -262,3 +278,61 @@ async def test_serveur_muet(hass, serveur, monkeypatch):
     assert await hass.config_entries.async_setup(entry.entry_id)
     await attendre(hass, lambda: len(serveur.sockets) >= 2)
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_page(hass, serveur, entree, hass_ws_client, hass_client, hass_client_no_auth):
+    assert hass.data["frontend_panels"]["homecine"].config["_panel_custom"]["name"] == "homecine-panel"
+    http = await hass_client()
+    assert (await http.get("/homecine_static/homecine-panel.js")).status == 200
+
+    # Pochettes : connecté seulement, et rien d'autre que des pochettes
+    url = "/api/homecine/cover?path="
+    assert await (await http.get(url + "/library/cover/default/track")).read() == b"image"
+    assert (await http.get(url + "/user/tokens")).status == 400
+    assert (await http.get(url + "/library/cover/../../admin")).status == 400
+    assert (await (await hass_client_no_auth()).get(url + "/library/cover/default/track")).status == 401
+
+    ws = await hass_ws_client(hass)
+
+    async def appel(commande, **params):
+        serveur.appels.clear()
+        await ws.send_json_auto_id({"type": f"homecine/{commande}", **params})
+        return await ws.receive_json()
+
+    lecteurs = (await appel("players"))["result"]
+    assert lecteurs[0] == {
+        "id": 1, "name": "Salon", "type": "spotify", "entity_id": "media_player.homecine_salon"}
+
+    await appel("library", kind="albums", sources=["spotify", "deezer"], page=2)
+    assert serveur.appels[0][1] == "/library/albums?page=2&pageSize=50&sources=spotify,deezer"
+    await appel("library", kind="artists", source="fileplayer", item_id="AC/DC é", sub="tracks")
+    assert serveur.appels[0][1].startswith("/library/artists/fileplayer/AC%2FDC%20%C3%A9/tracks?")
+    assert not (await appel("library", kind="roots"))["success"]
+
+    piste = {"source": "spotify", "sourceId": "x", "uri": "spotify:track:x", "title": "T"}
+    await appel("play", player_id=1, media_type="track", item=piste)
+    assert serveur.appels == [("POST", "/library/play", {
+        "source": "spotify", "type": "track", "id": "x", "uri": "spotify:track:x",
+        "lecteurId": 1, "mode": "replace"})]
+    await appel("play", player_id=1, media_type="track", item=piste, add=True)
+    assert serveur.appels == [("POST", "/library/enqueue", {"track": {**piste, "lecteurId": 1}})]
+    await appel("play", media_type="playlist", item={"source": "playlist", "id": "7"})
+    assert serveur.appels == [("POST", "/library/db-playlists/7/play", {"mode": "replace"})]
+    refus = await appel("play", player_id=1, media_type="album", item={"source": "spotify", "id": "panne"})
+    assert refus["error"]["message"] == "Spotify dit non"
+
+    # Lecteur arrêté : démarré d'abord
+    await serveur.battement([SPOTIFY, FICHIERS, {**LIGNE, "alive": False}])
+    await attendre(hass, lambda: etat(hass, "ligne").state == "off")
+    await appel("play", player_id=3, media_type="album", item={"source": "deezer", "id": "1"})
+    assert [a[1] for a in serveur.appels] == ["/lecteur/3/start", "/library/play"]
+
+    await appel("subscribe")
+    await ws.send_json_auto_id({"type": "homecine/command", "player_id": 2, "command": "GetQueue"})
+    recus = [await ws.receive_json(), await ws.receive_json()]
+    assert {"method": "Lecteur.Queue", "id": 2, "queue": [], "previous": []} in [
+        m.get("event") for m in recus]
+
+    await hass.config_entries.async_unload(entree.entry_id)
+    assert "homecine" not in hass.data["frontend_panels"]
+    assert (await appel("players"))["error"]["code"] == "homecine_error"

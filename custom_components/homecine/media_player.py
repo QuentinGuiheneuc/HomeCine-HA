@@ -96,7 +96,7 @@ class HomeCinePlayer(MediaPlayerEntity):
 
     @property
     def supported_features(self) -> Feature:
-        features = Feature(0)
+        features = Feature.TURN_ON | Feature.TURN_OFF
         if self._player.get("type") in TRANSPORT_TYPES:
             features |= TRANSPORT
         if self.volume_level is not None and self._player.get("supports_volume") is not False:
@@ -186,6 +186,18 @@ class HomeCinePlayer(MediaPlayerEntity):
             await self._client.send(f"Lecteur.{command}", id=self._id, **params)
         except HomeCineError as err:
             raise HomeAssistantError(str(err)) from err
+
+    async def _power(self, action: str) -> None:
+        try:
+            await self._client.request("PUT", f"/lecteur/{self._id}/{action}", {})
+        except HomeCineError as err:
+            raise HomeAssistantError(str(err)) from err
+
+    async def async_turn_on(self) -> None:
+        await self._power("start")
+
+    async def async_turn_off(self) -> None:
+        await self._power("stop")
 
     async def async_media_play(self) -> None:
         await self._send("Resume")
