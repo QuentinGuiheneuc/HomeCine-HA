@@ -41,6 +41,7 @@ class FauxServeur:
                 "config": {"rate": 48000, "order": ["FL", "FR"]}, "configLayouts": config, "layouts": {},
                 "eqListe": {"FL": [{"@freq": "80"}], "FR": [{"@freq": "90"}]}}},
             {"id": 6, "name": "Cassé", "config": config, "eq": None, "error": "layout inconnu"}]
+        self.pages = 0
         self.audio, self.trames, self.ordres = None, [], []
         self.etat_snap = {
             "id": "Server.GetStatusLocal", "client": [],
@@ -127,6 +128,35 @@ class FauxServeur:
         self.audio = None
         return ws
 
+    async def appareils(self, request):
+        """Le vrai serveur n'envoie qu'à la dernière connexion d'une même adresse."""
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        self.pages += 1
+        async for msg in ws:
+            self.ordres.append(msg.json())
+            methode = msg.json()["method"]
+            if methode == "Get.Device":
+                await ws.send_json({"method": "RES.Device", "msg": [
+                    {"id": 1, "name": "Box", "ip": "192.0.2.5", "port": "3008", "description": "",
+                     "type": "2.0", "isalive": 1, "allconfig": {"secret": 1}}]})
+            elif methode == "Toggle.output.mute":
+                await ws.send_json({"method": "Error", "error": "Device 192.0.2.5 not available"})
+            else:
+                await ws.send_json({"from": "192.0.2.5", "msg": {
+                    "method": "State.audio", "status": "ok", "State": {"audio": {"pcm": "hw"}}}})
+        self.pages -= 1
+        return ws
+
+    async def agent(self, request):
+        corps = await request.json() if request.can_read_body else None
+        self.appels.append((request.method, request.raw_path, corps))
+        if request.path in self.refus:
+            return web.json_response({"error": "config invalide"}, status=400)
+        if request.path.endswith("/ups/status"):
+            return web.json_response({"level": "error", "message": "I2C muet"}, status=500)
+        return web.json_response({"id": 9})
+
     async def eq(self, request):
         corps = await request.json() if request.can_read_body else None
         self.appels.append((request.method, request.path, corps))
@@ -149,6 +179,9 @@ async def serveur(monkeypatch):
     app.router.add_get("/Snap", faux.snap)
     app.router.add_get("/snaplive", faux.snaplive)
     app.router.add_post("/snap/restore", faux.biblio)
+    app.router.add_get("/controlOfDevice", faux.appareils)
+    app.router.add_route("*", "/hp/{reste:.*}", faux.agent)
+    app.router.add_route("*", "/vban{reste:.*}", faux.agent)
     app.router.add_route("*", "/eq{reste:.*}", faux.eq)
     app.router.add_get("/lecteur", lambda _: web.json_response([
         {"id": 1, "config": {"StreamOutFifo": {"path-audio": "/tmp/s"}}}, {"id": 2, "config": None}]))
@@ -506,3 +539,100 @@ async def test_egaliseur(hass, serveur, entree, hass_ws_client):
     for perdu in (6, 7):   # illisible, supprimé : rien n'est écrit
         assert not (await appel("eq_bands", profile_id=perdu, bands={}))["success"]
         assert len(serveur.appels) == 1
+
+
+async def test_appareils(hass, serveur, entree, hass_ws_client):
+    un, deux = await hass_ws_client(hass), await hass_ws_client(hass)
+
+    async def envoyer(ws, type_, **params):
+        await ws.send_json_auto_id({"type": f"homecine/{type_}", **params})
+
+    async def evenements(ws, nombre):
+        recus = []
+        while len(recus) < nombre:
+            msg = await asyncio.wait_for(ws.receive_json(), 5)
+            if msg["type"] == "event":
+                recus.append(msg["event"])
+        return recus
+
+    await envoyer(un, "devices")
+    premier = (await un.receive_json())["id"]
+    liste, son = await evenements(un, 2)
+    assert liste == {"devices": [{"id": 1, "name": "Box", "ip": "192.0.2.5", "port": "3008",
+                                  "description": "", "type": "2.0", "online": True}]}
+    assert son == {"ip": "192.0.2.5", "audio": {"pcm": "hw"}}
+
+    # Deux pages, une seule connexion ; fermer l'une ne coupe pas l'autre
+    await envoyer(deux, "devices")
+    second = (await deux.receive_json())["id"]
+    await evenements(deux, 1)
+    assert serveur.pages == 1
+    await un.send_json_auto_id({"type": "unsubscribe_events", "subscription": premier})
+    await envoyer(deux, "device_command", ip="192.0.2.5", method="Set.output.volume", percent=30)
+    await evenements(deux, 1)
+    assert serveur.ordres[-1] == {"method": "Set.output.volume", "percent": 30, "targetIp": "192.0.2.5"}
+    await envoyer(deux, "device_command", ip="192.0.2.5", method="Toggle.output.mute")
+    assert await evenements(deux, 1) == [{"refusal": "Device 192.0.2.5 not available"}]
+
+    # Un volume sans adresse partirait vers tous les appareils
+    avant = len(serveur.ordres)
+    await envoyer(deux, "device_command", method="Set.output.volume", percent=100)
+    while (msg := await deux.receive_json())["type"] != "result" or msg["success"]:
+        pass
+    assert len(serveur.ordres) == avant
+
+    await deux.send_json_auto_id({"type": "unsubscribe_events", "subscription": second})
+    await attendre(hass, lambda: serveur.pages == 0)
+
+
+async def test_agent(hass, serveur, entree, hass_ws_client):
+    ws = await hass_ws_client(hass)
+
+    async def appel(method, path, **autres):
+        await ws.send_json_auto_id({
+            "type": "homecine/agent", "ip": "192.0.2.5", "port": 3008, "method": method, "path": path, **autres})
+        return await ws.receive_json()
+
+    for method, path in (
+        ("GET", "/info"), ("GET", "/amixser/sources/VBAN%20Avant/40"), ("GET", "/amixser/paires/a/1/40"),
+        ("POST", "/snap/2/autostart/toggle"), ("DELETE", "/vban/canaux/ICUSB"),
+    ):
+        assert (await appel(method, path))["success"], path
+        assert serveur.appels[-1][:2] == (method, f"/hp/192.0.2.5{path}?port=3008")
+    assert (await appel("GET", "/ups/status"))["error"]["message"] == "I2C muet"
+
+    faits = len(serveur.appels)
+    for method, path in (
+        ("POST", "/ota/client/update"), ("DELETE", "/snap/2"), ("GET", "/info?x=1"), ("GET", "/info/../ota/client"),
+        ("PUT", "/vban/canaux/%2E%2E%2Fota"), ("PUT", "/vban/canaux/.."), ("GET", "/info\n"),
+    ):
+        assert not (await appel(method, path))["success"], path
+    assert not (await appel("GET", "/info", ip="192.0.2.5/x"))["success"]
+    assert len(serveur.appels) == faits
+
+
+async def test_vban(hass, serveur, entree, hass_ws_client):
+    ws = await hass_ws_client(hass)
+
+    async def appel(type_, **params):
+        serveur.appels.clear()
+        await ws.send_json_auto_id({"type": f"homecine/{type_}", **params})
+        return await ws.receive_json()
+
+    assert set((await appel("vban"))["result"]) == {"streams", "state"}
+    await appel("vban_select", targets=["192.0.2.5"], config={"Master": {}}, delay=500)
+    assert serveur.appels == [("POST", "/vban/select", {
+        "targetIp": ["192.0.2.5"], "server": {"Master": {}}, "startDelayMs": 500})]
+    await appel("vban_stop")
+    assert serveur.appels[0][:2] == ("DELETE", "/vban/state")
+
+    flux = {"name": "Salon", "type": "send", "description": "", "isStarting": False, "config": {}}
+    assert (await appel("vban_save", replaces=4, stream=flux))["result"] == 9
+    assert serveur.appels == [("POST", "/vban", flux), ("DELETE", "/vban", {"id": 4})]
+    # Refusée : l'ancienne reste
+    serveur.refus = {"/vban": 400}
+    assert (await appel("vban_save", replaces=4, stream=flux))["error"]["message"] == "config invalide"
+    assert len(serveur.appels) == 1
+    serveur.refus = {}
+    await appel("vban_delete", stream_id=4)
+    assert serveur.appels == [("DELETE", "/vban", {"id": 4})]

@@ -6,7 +6,7 @@
 /** Le client des visuels (client.py) : ce n'est pas une enceinte. */
 const VISUELS = "homecine-ha";
 
-export function monter({ box, h, icon, iconButton, slider, toast, ws, hass }) {
+export function monter({ box, h, icon, iconButton, liste, curseur, occupe, toast, ws, hass }) {
   let etat = null;
   let vu = "";
   let arrete = false;
@@ -46,22 +46,6 @@ export function monter({ box, h, icon, iconButton, slider, toast, ws, hass }) {
     } else if (vers !== g.id) {
       envoyer("Client.SetGroup", { id: c.id, group: vers });
     }
-  }
-
-  function liste(label, options, valeur, onchange, cle) {
-    const s = h("select", { class: "champ", "aria-label": label, "data-cle": cle,
-      onchange: () => { onchange(s.value); s.blur(); } },
-    options.map(([value, texte]) => h("option", { value }, texte)));
-    s.value = valeur;
-    return s;
-  }
-
-  function curseur(label, valeur, envoi) {
-    const input = slider(label, envoi);
-    const texte = h("span", { class: "valeur" }, `${valeur} %`);
-    input.addEventListener("input", () => { texte.textContent = `${input.value} %`; });
-    input._set(valeur);
-    return [input, texte];
   }
 
   const son = (coupe, qui, onclick, cle) => iconButton(
@@ -141,10 +125,6 @@ export function monter({ box, h, icon, iconButton, slider, toast, ws, hass }) {
         curseur(`Volume du groupe ${nom}`, Math.round(moyenne(g)), (v) => { reglerGroupe(g, v); dessiner(true); })),
       enceintes(g).map((c) => ligneHp(c, g, groupes)));
   }
-
-  /** Redessiner pendant un geste le casserait : on attend qu'il finisse. */
-  const occupe = () => box.getRootNode().activeElement?.tagName === "SELECT"
-    || [...box.querySelectorAll("input[type=range]")].some((i) => i._held);
 
   function dessiner(force = false) {
     clearTimeout(attente);

@@ -36,8 +36,8 @@ navigateur.
   démarre s'il est arrêté.
 - « J'aime » et playlists maison sont ceux du compte HomeCine utilisé par l'intégration.
 - Tous les utilisateurs de Home Assistant y ont accès.
-- Appareils, réglage des lecteurs, Bluetooth, VBAN, SendSpin, commandes et administration restent
-  dans FrontHome.
+- Réglage des lecteurs, Bluetooth du serveur, SendSpin, commandes et administration restent dans
+  FrontHome.
 
 ### Snapcast
 
@@ -46,6 +46,22 @@ Groupes, son joué, volumes (groupe et enceinte), nom, routage des canaux, encei
 - Le volume d'un groupe bouge ses enceintes en proportion : les écarts entre elles restent.
 - Pour un nouveau groupe : choisir « Seul, à part » sur une enceinte, puis y déplacer les autres.
 - « Restaurer » remet les groupes, noms, flux et volumes enregistrés par HomeCine.
+
+### Appareils
+
+Volumes, coupures et canaux de chaque appareil en ligne. Sa fiche donne : infos, volume de chaque
+source, récepteur VBAN, sortie et carte son, Bluetooth, écran, batterie et clients Snapcast.
+
+- Ajouter un appareil et régler ALSA (bus, zones, PCM) restent dans FrontHome.
+- HomeCine-Serv ne suit qu'une page « Appareils » par machine. Si FrontHome est ouvert dans un
+  navigateur sur la machine de Home Assistant, la dernière ouverte prend la main.
+
+### VBAN
+
+Diffusion vers les haut-parleurs choisis, et configurations : son reçu, haut-parleurs, canaux.
+
+- « Diffuser » dit quels haut-parleurs n'ont pas répondu.
+- Modifier une configuration en crée une nouvelle, puis efface l'ancienne : son numéro change.
 
 ### Égaliseur
 

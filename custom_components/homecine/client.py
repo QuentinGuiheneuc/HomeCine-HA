@@ -101,7 +101,7 @@ class HomeCineApi:
                 reply = await resp.json()
                 if resp.status >= 400:
                     raise HomeCineError(
-                        str(reply.get("error") or f"réponse {resp.status} du serveur")
+                        str(reply.get("error") or reply.get("message") or f"réponse {resp.status} du serveur")
                     )
                 return reply
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
@@ -144,6 +144,9 @@ class HomeCineClient:
         # Files d'attente et « j'aime » : pour la page HomeCine, pas pour les entités.
         self._message_listeners: list[Callable[[dict[str, Any]], None]] = []
         self._snaps: list[aiohttp.ClientWebSocketResponse] = []
+        self._devices: aiohttp.ClientWebSocketResponse | None = None
+        self._devices_task: asyncio.Task[None] | None = None
+        self._device_watchers: list[Callable[[dict[str, Any]], None]] = []
 
     @property
     def connected(self) -> bool:
@@ -268,7 +271,7 @@ class HomeCineClient:
             async with ws:
                 yield ws
         except (aiohttp.ClientError, TimeoutError, TypeError, ValueError) as err:
-            raise HomeCineError(f"Snapcast injoignable ({type(err).__name__})") from err
+            raise HomeCineError(f"canal {path} injoignable ({type(err).__name__})") from err
 
     @staticmethod
     async def _snap_state(snap: aiohttp.ClientWebSocketResponse) -> dict[str, Any]:
@@ -298,6 +301,77 @@ class HomeCineClient:
             raise HomeCineError("Snapcast n'est pas connecté")
         try:
             await self._snaps[-1].send_json({"method": method, "params": params})
+        except (aiohttp.ClientError, ConnectionError) as err:
+            raise HomeCineError("commande non envoyée") from err
+
+    async def watch_devices(self, show: Callable[[dict[str, Any]], None]) -> None:
+        """Transmet l'état des appareils jusqu'à annulation.
+
+        Une seule connexion pour toutes les pages : le serveur n'en garde qu'une par adresse IP.
+        """
+        self._device_watchers.append(show)
+        if self._devices_task is None:
+            self._devices_task = asyncio.create_task(self._run_devices())
+        elif self._devices is not None:
+            await self.command_device("Get.audio")
+        try:
+            await asyncio.Future()
+        finally:
+            self._device_watchers.remove(show)
+            if not self._device_watchers:
+                task, self._devices_task = self._devices_task, None
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def _run_devices(self) -> None:
+        def tell(event: dict[str, Any]) -> None:
+            for show in list(self._device_watchers):
+                show(event)
+
+        while True:
+            try:
+                async with self._open("/controlOfDevice") as ws:
+                    self._devices = ws
+                    try:
+                        await self.command_device("Get.Device")
+                        await self.command_device("Get.audio")
+                        while True:
+                            if event := self._device_event(await ws.receive_json()):
+                                tell(event)
+                    finally:
+                        if self._devices is ws:
+                            self._devices = None
+            except HomeCineError as err:
+                tell({"error": str(err)})
+            await asyncio.sleep(RECONNECT_DELAY)
+
+    @staticmethod
+    def _device_event(msg: Any) -> dict[str, Any] | None:
+        """Ce que la page utilise d'un message de `/controlOfDevice`."""
+        if not isinstance(msg, dict):
+            return None
+        if msg.get("method") == "RES.Device":
+            # Sans `allconfig` : la configuration complète des appareils n'a rien à faire dans la page.
+            return {"devices": [
+                {key: row.get(key) for key in ("id", "name", "ip", "port", "description", "type")}
+                | {"online": row.get("isalive") in (1, "1", True)}
+                for row in msg["msg"]
+            ]}
+        if msg.get("method") == "Error":
+            return {"refusal": str(msg.get("error") or "erreur du serveur")}
+        reply = msg.get("msg")
+        if not msg.get("from") or not isinstance(reply, dict):
+            return None
+        if reply.get("status") == "error":
+            return {"refusal": f"{msg['from']} : {reply.get('error')}"}
+        audio = (reply.get("State") or {}).get("audio")
+        return {"ip": msg["from"], "audio": audio} if audio else None
+
+    async def command_device(self, method: str, **params: Any) -> None:
+        if self._devices is None:
+            raise HomeCineError("les appareils ne sont pas connectés")
+        try:
+            await self._devices.send_json({"method": method, **params})
         except (aiohttp.ClientError, ConnectionError) as err:
             raise HomeCineError("commande non envoyée") from err
 

@@ -15,11 +15,13 @@ const NAV = [
   ["categories", "Dossiers et genres", "mdi:folder-music"],
   ["liked", "J'aime", "mdi:heart"],
   ["snapcast", "Snapcast", "mdi:speaker-wireless"],
+  ["appareils", "Appareils", "mdi:speaker-multiple"],
+  ["vban", "VBAN", "mdi:lan-connect"],
   ["eq", "Égaliseur", "mdi:equalizer"],
   ["visuals", "Visuels", "mdi:waveform"],
 ];
 /** Rubriques dans leur propre fichier (`<nom>.js`), chargé à l'ouverture. */
-const MODULES = ["snapcast", "eq", "visuals"];
+const MODULES = ["snapcast", "appareils", "vban", "eq", "visuals"];
 const TITLES = Object.fromEntries(NAV);
 const SOURCES = {
   fileplayer: ["Fichiers", "mdi:folder-music"],
@@ -58,7 +60,7 @@ function h(tag, props = {}, ...children) {
     else if (key === "class") el.className = value;
     else el.setAttribute(key, value === true ? "" : value);
   }
-  el.append(...children.flat().filter((c) => c != null && c !== false));
+  el.append(...children.flat(Infinity).filter((c) => c != null && c !== false));
   return el;
 }
 const icon = (name) => h("ha-icon", { icon: name, "aria-hidden": "true" });
@@ -72,6 +74,29 @@ function time(seconds) {
   const hours = Math.floor(s / 3600);
   const pad = (n) => String(n).padStart(2, "0");
   return hours ? `${hours}:${pad(min)}:${pad(s % 60)}` : `${min}:${pad(s % 60)}`;
+}
+
+/** Liste déroulante. `options` : [valeur, texte][] ; `cle` la retrouve après un nouveau dessin. */
+function liste(label, options, valeur, onchange, cle) {
+  const s = h("select", { class: "champ", "aria-label": label, "data-cle": cle,
+    onchange: () => { s.blur(); onchange(s.value); } },
+  options.map(([value, texte]) => h("option", { value }, texte)));
+  s.value = valeur;
+  return s;
+}
+
+/** Canal source de chaque sortie, avec ajout et retrait de sorties ; `change` reçoit la nouvelle liste. */
+function routage(carte, sources, max, change) {
+  return [
+    carte.map((source, sortie) => h("div", { class: "ligne" },
+      h("span", { class: "nom" }, `Sortie ${sortie + 1}`),
+      liste(`Canal joué par la sortie ${sortie + 1}`,
+        Array.from({ length: Math.max(sources, source + 1) }, (_, i) => [String(i), `Canal ${i + 1}`]), String(source),
+        (v) => change(carte.map((x, i) => (i === sortie ? Number(v) : x)))),
+      iconButton("mdi:close", `Retirer la sortie ${sortie + 1}`, () => change(carte.filter((_, i) => i !== sortie))))),
+    carte.length < max && h("button", { class: "bouton", onclick: () => change([...carte, 0]) },
+      icon("mdi:plus"), "Sortie"),
+  ];
 }
 
 class HomeCinePanel extends HTMLElement {
@@ -305,6 +330,15 @@ class HomeCinePanel extends HTMLElement {
       paint();
     };
     return input;
+  }
+
+  /** Curseur en % suivi de sa valeur. */
+  _curseur(label, valeur, envoi) {
+    const input = this._slider(label, envoi);
+    const texte = h("span", { class: "valeur" }, `${valeur} %`);
+    input.addEventListener("input", () => { texte.textContent = `${input.value} %`; });
+    input._set(valeur);
+    return [input, texte];
   }
 
   // ── Barre de lecture ─────────────────────────────────────────────────────
@@ -635,7 +669,12 @@ class HomeCinePanel extends HTMLElement {
     this._load(() => import(`./${name}.js${new URL(import.meta.url).search}`), box, ({ monter }) => {
       if (!box.isConnected) return; // page quittée pendant le chargement
       this._module = monter({
-        box, h, icon, iconButton,
+        box, h, icon, iconButton, liste, routage,
+        curseur: (...args) => this._curseur(...args),
+        // Redessiner pendant un geste le casserait.
+        occupe: () => ["SELECT", "INPUT"].includes(this.shadowRoot.activeElement?.tagName)
+          && this.shadowRoot.activeElement.type !== "range"
+          || [...box.querySelectorAll("input[type=range]")].some((input) => input._held),
         slider: (...args) => this._slider(...args),
         toast: (...args) => this._toast(...args),
         ws: (type, data) => this._ws(type, data),
@@ -875,9 +914,16 @@ section > h2, main > h2 { margin-bottom: 12px; }
 .bouton ha-icon { --mdc-icon-size: 18px; }
 .bouton.vif { background: var(--accent); color: var(--on-accent); }
 .bouton[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
-select.champ { font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--line);
+.champ { font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--line);
   border-radius: 8px; padding: 7px 10px; min-width: 0; max-width: 100%; }
+input.champ { width: 100%; box-sizing: border-box; }
+.formulaire { display: grid; gap: 10px 14px; grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr)); margin: 10px 0; }
+.formulaire label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 6px 0; }
+.etat { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--raised); color: var(--muted); white-space: nowrap; }
+.etat.vif { background: var(--accent); color: var(--on-accent); }
 .cartes { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); align-items: start; }
+.cartes > .carte { margin: 0; }
 .carte { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; min-width: 0; }
 .carte-tete { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
 .carte-tete h2, .carte-tete h3 { flex: 1; min-width: 0; margin: 0; }

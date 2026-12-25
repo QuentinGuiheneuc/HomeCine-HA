@@ -6,7 +6,9 @@ La page ne parle qu'à Home Assistant : le jeton HomeCine ne va jamais au naviga
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable, Coroutine
 from pathlib import Path
+import re
 from typing import Any
 from urllib.parse import quote
 
@@ -42,6 +44,27 @@ SNAP_COMMANDS = (
     "Group.SetStream", "Group.SetName", "Group.SetMute", "Group.SetClients", "Group.Delete",
     "Server.DeleteClient", "Server.DeleteDisconnected",
 )
+IPV4 = r"^\d{1,3}(\.\d{1,3}){3}$"
+# Sans Set.input.channel : l'agent des enceintes l'applique à la sortie.
+DEVICE_COMMANDS = (
+    "Get.audio", "Set.output.volume", "Set.output.channel", "Toggle.output.mute",
+    "Set.input.volume", "Toggle.input.mute",
+)
+# Un nom encodé, sans « . » ni « / » : HomeCine le décode avant de le passer à l'appareil.
+_NAME = r"(?:[\w~()'!*-]|%(?!2[EF])[0-9A-F]{2})+"
+AGENT_ROUTES = re.compile(
+    rf"""
+    GET\ /(?:info|bt/status|display/status|ups/status|output/(?:list|cartes)
+        |vban/(?:status|canaux|start|stop)
+        |amixser/(?:sources(?:/{_NAME}/\d+)?|paires(?:/{_NAME}/\d+/\d+)?)
+        |snap/instances(?:/(?:start|stop)/\d+)?)
+    |POST\ /(?:bt/(?:scan|discoverable|connect|disconnect|pair|remove)
+        |display/(?:on|off|boot)|output/(?:select|carte)
+        |snap/(?:save|\d+/auto(?:start|restart)/toggle))
+    |(?:PUT|DELETE)\ /vban/canaux/{_NAME}
+    """,
+    re.VERBOSE | re.ASCII,
+)
 EQ_EFFECTS = ("channel_fx", "reverb_room", "fx_bypass")
 COMMANDS = ("GetQueue", "GetLike", "ToggleLike", "ClearQueue", "RemoveFromQueue", "MoveInQueue")
 
@@ -54,7 +77,9 @@ async def async_setup_api(hass: HomeAssistant) -> None:
     hass.http.register_view(CoverView)
     hass.http.register_view(AudioView)
     for command in (
-        ws_snap, ws_snap_command, ws_snap_restore, ws_eq, ws_eq_bands, ws_eq_effects
+        ws_snap, ws_snap_command, ws_snap_restore, ws_eq, ws_eq_bands, ws_eq_effects,
+        ws_devices, ws_device_command, ws_agent,
+        ws_vban, ws_vban_select, ws_vban_stop, ws_vban_save, ws_vban_delete,
     ):
         websocket_api.async_register_command(hass, command)
     for command in (ws_players, ws_streams, ws_library, ws_play, ws_command, ws_subscribe):
@@ -107,6 +132,31 @@ def _reply(handler):
             connection.send_error(msg["id"], "homecine_error", str(err))
 
     return wrapper
+
+
+@callback
+def _follow(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+    watch: Callable[..., Coroutine[Any, Any, None]],
+) -> None:
+    """Abonne la page à un canal temps réel de HomeCine."""
+    try:
+        entry = _entry(hass)
+    except HomeCineError as err:
+        connection.send_error(msg["id"], "homecine_error", str(err))
+        return
+
+    @callback
+    def forward(message: dict[str, Any]) -> None:
+        connection.send_message(websocket_api.event_message(msg["id"], message))
+
+    connection.send_result(msg["id"])
+    task = entry.async_create_background_task(
+        hass, watch(entry.runtime_data, forward), msg["type"]
+    )
+    connection.subscriptions[msg["id"]] = task.cancel
 
 
 @websocket_api.websocket_command({vol.Required("type"): "homecine/players"})
@@ -244,21 +294,121 @@ def ws_snap(
     msg: dict[str, Any],
 ) -> None:
     """État de Snapcast (groupes, enceintes, flux), à chaque changement."""
-    try:
-        entry = _entry(hass)
-    except HomeCineError as err:
-        connection.send_error(msg["id"], "homecine_error", str(err))
-        return
+    _follow(hass, connection, msg, HomeCineClient.watch_snap)
 
-    @callback
-    def forward(message: dict[str, Any]) -> None:
-        connection.send_message(websocket_api.event_message(msg["id"], message))
 
-    connection.send_result(msg["id"])
-    task = entry.async_create_background_task(
-        hass, entry.runtime_data.watch_snap(forward), "homecine_snap"
+@websocket_api.websocket_command({vol.Required("type"): "homecine/devices"})
+@callback
+def ws_devices(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Appareils et leur son, à chaque message."""
+    _follow(hass, connection, msg, HomeCineClient.watch_devices)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "homecine/device_command",
+        vol.Optional("ip"): vol.Match(IPV4),
+        vol.Required("method"): vol.In(DEVICE_COMMANDS),
+        vol.Optional("percent"): vol.All(int, vol.Range(0, 100)),
+        vol.Optional("channel"): str,
+    }
+)
+@_reply
+async def ws_device_command(hass: HomeAssistant, msg: dict[str, Any]) -> None:
+    # Sans adresse, HomeCine envoie la commande à tous les appareils.
+    if "ip" not in msg and msg["method"] != "Get.audio":
+        raise HomeCineError("appareil non précisé")
+    params = {key: msg[key] for key in ("percent", "channel") if key in msg}
+    if "ip" in msg:
+        params["targetIp"] = msg["ip"]
+    await _client(hass).command_device(msg["method"], **params)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "homecine/agent",
+        vol.Required("ip"): vol.Match(IPV4),
+        vol.Required("port"): vol.All(vol.Coerce(int), vol.Range(1, 65535)),
+        vol.Required("method"): str,
+        vol.Required("path"): str,
+        vol.Optional("body"): dict,
+    }
+)
+@_reply
+async def ws_agent(hass: HomeAssistant, msg: dict[str, Any]) -> Any:
+    """L'agent d'un appareil, relayé par HomeCine."""
+    if not AGENT_ROUTES.fullmatch(f"{msg['method']} {msg['path']}"):
+        raise HomeCineError("commande d'appareil refusée")
+    return await _client(hass).request(
+        msg["method"], f"/hp/{msg['ip']}{msg['path']}", msg.get("body"), {"port": msg["port"]}
     )
-    connection.subscriptions[msg["id"]] = task.cancel
+
+
+@websocket_api.websocket_command({vol.Required("type"): "homecine/vban"})
+@_reply
+async def ws_vban(hass: HomeAssistant, msg: dict[str, Any]) -> dict[str, Any]:
+    client = _client(hass)
+    streams, state = await asyncio.gather(
+        client.request("GET", "/vban"), client.request("GET", "/vban/state")
+    )
+    return {"streams": streams, "state": state}
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "homecine/vban_select",
+        vol.Required("targets"): vol.All([vol.Match(IPV4)], vol.Length(min=1)),
+        vol.Required("config"): dict,
+        vol.Optional("delay"): vol.All(int, vol.Range(0, 20000)),
+    }
+)
+@_reply
+async def ws_vban_select(hass: HomeAssistant, msg: dict[str, Any]) -> Any:
+    body = {"targetIp": msg["targets"], "server": msg["config"]}
+    if msg.get("delay"):
+        body["startDelayMs"] = msg["delay"]
+    return await _client(hass).request("POST", "/vban/select", body)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "homecine/vban_stop"})
+@_reply
+async def ws_vban_stop(hass: HomeAssistant, msg: dict[str, Any]) -> None:
+    await _client(hass).request("DELETE", "/vban/state")
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "homecine/vban_save",
+        vol.Optional("replaces"): int,
+        vol.Required("stream"): {
+            vol.Required("name"): vol.All(str, vol.Length(min=1)),
+            vol.Required("type"): str,
+            vol.Required("description"): str,
+            vol.Required("isStarting"): bool,
+            vol.Required("config"): dict,
+        },
+    }
+)
+@_reply
+async def ws_vban_save(hass: HomeAssistant, msg: dict[str, Any]) -> int:
+    client = _client(hass)
+    # L'API ne sait pas modifier. Créer d'abord : un refus ne fait pas perdre l'ancienne.
+    created = await client.request("POST", "/vban", msg["stream"])
+    if "replaces" in msg:
+        await client.request("DELETE", "/vban", {"id": msg["replaces"]})
+    return created["id"]
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "homecine/vban_delete", vol.Required("stream_id"): int}
+)
+@_reply
+async def ws_vban_delete(hass: HomeAssistant, msg: dict[str, Any]) -> None:
+    await _client(hass).request("DELETE", "/vban", {"id": msg["stream_id"]})
 
 
 @websocket_api.websocket_command(
