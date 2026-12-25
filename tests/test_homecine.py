@@ -464,8 +464,8 @@ async def test_lecture_sans_son(hass, serveur, entree, hass_ws_client, monkeypat
     assert await verifier(0, 1000) is None
 
     flux = serveur.etat_snap["streams"][1]
-    flux["status"] = "idle"
-    assert "rien n'arrive" in await verifier(0, 1000)
+    flux["status"] = "idle"  # périmé jusqu'à 60 s sur le vrai serveur : pas d'alerte
+    assert await verifier(0, 1000) is None
     flux["uri"]["path"] = "/tmp/autre"
     assert "aucun flux" in await verifier(0, 1000)
 

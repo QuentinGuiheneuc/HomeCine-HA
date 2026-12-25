@@ -416,9 +416,7 @@ class HomeCineClient:
         if not streams:
             return f"{name} joue, mais aucun flux Snapcast ne lit sa sortie ({pipe})"
         label = ", ".join(f"« {s['id']} »" for s in streams)
-        if not any(s.get("status") == "playing" for s in streams):
-            return f"{name} joue, mais rien n'arrive dans le flux {label}"
-
+        # `status` ne compte pas : HomeCine ne le relit que toutes les 60 s.
         ids = {s["id"] for s in streams}
         speakers = [
             (group.get("muted"), (client.get("config") or {}).get("volume") or {})
