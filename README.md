@@ -47,6 +47,11 @@ Groupes, son joué, volumes (groupe et enceinte), nom, routage des canaux, encei
 - Pour un nouveau groupe : choisir « Seul, à part » sur une enceinte, puis y déplacer les autres.
 - « Restaurer » remet les groupes, noms, flux et volumes enregistrés par HomeCine.
 
+### Si un titre ne s'entend pas
+
+Après « Lecture », la page vérifie que le lecteur avance vraiment et qu'une enceinte Snapcast allumée
+l'écoute. Sinon, elle dit ce qui bloque, au bout de 15 secondes au plus.
+
 ### Appareils
 
 Volumes, coupures et canaux de chaque appareil en ligne. Sa fiche donne : infos, volume de chaque

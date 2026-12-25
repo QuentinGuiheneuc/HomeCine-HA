@@ -26,6 +26,9 @@ API_TIMEOUT = 30
 SILENCE_TIMEOUT = 45
 SEEK_TOLERANCE_MS = 2000
 START_TIMEOUT = 10
+# Entre deux relevés le serveur avance la position lui-même, 4 s au plus : il en faut davantage.
+PLAY_PROOF_MS = 5000
+PLAY_TIMEOUT = 15
 SNAP_TIMEOUT = 10
 # Snapcast reconnaît un client par cet identifiant : fixe, il garde son groupe.
 SNAP_CLIENT = "homecine-ha"
@@ -141,6 +144,7 @@ class HomeCineClient:
         self._listeners: list[Callable[[], None]] = []
         self._state_requested = False
         self.players: dict[int, dict[str, Any]] = {}
+        self._positions: dict[int, float | None] = {}
         # Files d'attente et « j'aime » : pour la page HomeCine, pas pour les entités.
         self._message_listeners: list[Callable[[dict[str, Any]], None]] = []
         self._snaps: list[aiohttp.ClientWebSocketResponse] = []
@@ -384,14 +388,64 @@ class HomeCineClient:
                 return profile
         raise HomeCineError("ce profil n'existe plus")
 
-    async def streams(self) -> list[dict[str, Any]]:
-        """Flux Snapcast, avec les lecteurs qui y jouent (même tube)."""
+    async def playback_problem(self, player_id: int) -> str | None:
+        """Après une demande de lecture acceptée : ce qui empêche de l'entendre, s'il y a lieu."""
+        name = f"« {self.players.get(player_id, {}).get('name', player_id)} »"
+        start = None
+        for _ in range(int(PLAY_TIMEOUT * 2)):
+            position = self._positions.get(player_id)
+            if position is not None:
+                start = position if start is None else min(start, position)
+                if position - start >= PLAY_PROOF_MS:
+                    break
+            await asyncio.sleep(0.5)
+        else:
+            player = self.players.get(player_id, {})
+            if not player.get("alive"):
+                cause = "s'est arrêté aussitôt : vérifiez sa configuration et son FIFO"
+            elif player.get("track"):
+                cause = "a chargé le titre mais n'avance pas : sa sortie est bloquée ou la source ne répond pas"
+            else:
+                cause = "n'a rien pu lire : fichier introuvable, source refusée ou sortie bloquée"
+            return f"{name} {cause}. Détail dans le journal de HomeCine-Serv"
+
+        state, pipes = await self._snap_and_pipes()
+        if not (pipe := pipes.get(player_id)):
+            return None  # sortie hors Snapcast : rien à vérifier d'ici
+        streams = [s for s in state["streams"] if (s.get("uri") or {}).get("path") == pipe]
+        if not streams:
+            return f"{name} joue, mais aucun flux Snapcast ne lit sa sortie ({pipe})"
+        label = ", ".join(f"« {s['id']} »" for s in streams)
+        if not any(s.get("status") == "playing" for s in streams):
+            return f"{name} joue, mais rien n'arrive dans le flux {label}"
+
+        ids = {s["id"] for s in streams}
+        speakers = [
+            (group.get("muted"), (client.get("config") or {}).get("volume") or {})
+            for group in state["group"]
+            if group.get("stream_id") in ids
+            for client in group["clients"]
+            if client.get("connected") and client["id"] != SNAP_CLIENT
+        ]
+        if not speakers:
+            return f"{name} joue, mais aucune enceinte allumée n'écoute {label} : voir Snapcast"
+        if all(muted or v.get("muted") or v.get("percent") == 0 for muted, v in speakers):
+            return f"{name} joue, mais les enceintes de {label} sont coupées : voir Snapcast"
+        return None
+
+    async def _snap_and_pipes(self) -> tuple[dict[str, Any], dict[int, str | None]]:
+        """État de Snapcast, et le tube où écrit chaque lecteur."""
         async with self._open("/Snap") as snap, asyncio.timeout(SNAP_TIMEOUT):
             state = await self._snap_state(snap)
         pipes = {
             row["id"]: ((row.get("config") or {}).get("StreamOutFifo") or {}).get("path-audio")
             for row in await self.request("GET", "/lecteur")
         }
+        return state, pipes
+
+    async def streams(self) -> list[dict[str, Any]]:
+        """Flux Snapcast, avec les lecteurs qui y jouent (même tube)."""
+        state, pipes = await self._snap_and_pipes()
         return [
             {
                 "id": stream["id"],
@@ -512,6 +566,9 @@ class HomeCineClient:
     def _heartbeat(self, entries: list[dict[str, Any]]) -> None:
         """Reçu chaque seconde : ne prévient HA que si quelque chose a bougé."""
         seen = {entry["id"] for entry in entries}
+        self._positions = {
+            entry["id"]: (entry.get("temp") or {}).get("position_ms") for entry in entries
+        }
         if seen - self.players.keys() and not self._state_requested and self._ws:
             # Lecteur créé après la connexion : le battement n'a ni son nom ni son type.
             self._state_requested = True

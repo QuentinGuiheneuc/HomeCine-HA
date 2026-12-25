@@ -195,6 +195,7 @@ class HomeCinePanel extends HTMLElement {
 
   _service(service, data = {}, player = this._selected) {
     if (!player?.entity_id) return;
+    if (["media_pause", "turn_off"].includes(service)) this._demande = null; // arrêt voulu : pas d'alerte
     this._hass.callService("media_player", service, { entity_id: player.entity_id, ...data })
       .catch((err) => this._toast(err.message, true));
   }
@@ -247,6 +248,12 @@ class HomeCinePanel extends HTMLElement {
       });
       if (player) this._select(player);
       this._toast(`${add ? "Ajouté à la file" : "Lecture"}${player ? ` · ${player.name}` : ""}`);
+      // HomeCine accepte la demande avant de savoir si le son sort.
+      const demande = this._demande = {};
+      if (player && !add) {
+        const souci = await this._ws("playback_problem", { player_id: player.id });
+        if (souci && demande === this._demande) this._toast(souci, true);
+      }
     } catch (err) {
       this._toast(err.message, true);
     }
@@ -810,7 +817,7 @@ class HomeCinePanel extends HTMLElement {
     this._toastEl.textContent = text;
     this._toastEl.className = `toast show${error ? " error" : ""}`;
     clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => { this._toastEl.className = "toast"; }, error ? 6000 : 2500);
+    this._toastTimer = setTimeout(() => { this._toastEl.className = "toast"; }, error ? 10000 : 2500);
   }
 }
 

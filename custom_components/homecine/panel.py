@@ -82,7 +82,7 @@ async def async_setup_api(hass: HomeAssistant) -> None:
         ws_vban, ws_vban_select, ws_vban_stop, ws_vban_save, ws_vban_delete,
     ):
         websocket_api.async_register_command(hass, command)
-    for command in (ws_players, ws_streams, ws_library, ws_play, ws_command, ws_subscribe):
+    for command in (ws_players, ws_streams, ws_library, ws_play, ws_playback_problem, ws_command, ws_subscribe):
         websocket_api.async_register_command(hass, command)
 
 
@@ -247,6 +247,14 @@ async def ws_play(hass: HomeAssistant, msg: dict[str, Any]) -> Any:
     if item.get("uri"):
         body["uri"] = item["uri"]
     return await client.request("POST", "/library/play", body)
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "homecine/playback_problem", vol.Required("player_id"): int}
+)
+@_reply
+async def ws_playback_problem(hass: HomeAssistant, msg: dict[str, Any]) -> str | None:
+    return await _client(hass).playback_problem(msg["player_id"])
 
 
 @websocket_api.websocket_command(

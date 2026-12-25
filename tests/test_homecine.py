@@ -424,6 +424,52 @@ async def test_page(hass, serveur, entree, hass_ws_client, hass_client, hass_cli
     assert (await appel("players"))["error"]["code"] == "homecine_error"
 
 
+async def test_lecture_sans_son(hass, serveur, entree, hass_ws_client, monkeypatch):
+    monkeypatch.setattr(client_module, "PLAY_TIMEOUT", 2)
+    ws = await hass_ws_client(hass)
+
+    async def verifier(depart, pas):
+        """Le lecteur 1 part de `depart` et avance de `pas` ms par battement."""
+        async def battre():
+            for i in range(60):
+                position = depart if i == 0 else i * pas
+                await serveur.battement([{**SPOTIFY, "temp": {"position_ms": position}}, FICHIERS, LIGNE])
+                await asyncio.sleep(0.05)
+        coeur = asyncio.create_task(battre())
+        await ws.send_json_auto_id({"type": "homecine/playback_problem", "player_id": 1})
+        reponse = (await ws.receive_json())["result"]
+        coeur.cancel()
+        return reponse
+
+    # Resté sur place, même après avoir quitté la fin du titre précédent
+    assert "n'avance pas" in await verifier(190000, 1)
+
+    monkeypatch.setattr(client_module, "PLAY_TIMEOUT", 0.5)
+    for etat_lecteur, attendu in (({"alive": False}, "arrêté"), ({"track": None}, "rien pu lire")):
+        await serveur.sockets[-1].send_json(
+            {"method": "Lecteur.Update", "id": 1, "data": {**SPOTIFY, **etat_lecteur}})
+        await ws.send_json_auto_id({"type": "homecine/playback_problem", "player_id": 1})
+        assert attendu in (await ws.receive_json())["result"]
+    monkeypatch.setattr(client_module, "PLAY_TIMEOUT", 2)
+
+    # Avance, mais les enceintes sont ailleurs (la page elle-même ne compte pas)
+    groupe = serveur.etat_snap["group"][0]
+    groupe["stream_id"] = "Spotify"
+    groupe["clients"][0]["connected"] = True
+    assert "aucune enceinte" in await verifier(190000, 1000)
+    enceinte = {"id": "salon", "connected": True, "config": {"volume": {"percent": 40, "muted": True}}}
+    groupe["clients"].append(enceinte)
+    assert "coupées" in await verifier(0, 1000)
+    enceinte["config"]["volume"]["muted"] = False
+    assert await verifier(0, 1000) is None
+
+    flux = serveur.etat_snap["streams"][1]
+    flux["status"] = "idle"
+    assert "rien n'arrive" in await verifier(0, 1000)
+    flux["uri"]["path"] = "/tmp/autre"
+    assert "aucun flux" in await verifier(0, 1000)
+
+
 async def test_visuels(hass, serveur, entree, hass_ws_client, hass_client_no_auth):
     ws = await hass_ws_client(hass)
 
