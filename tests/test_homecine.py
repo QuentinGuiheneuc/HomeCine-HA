@@ -2,7 +2,7 @@
 
 import asyncio
 
-from aiohttp import web
+from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestServer
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -34,6 +34,19 @@ class FauxServeur:
     def __init__(self):
         self.jeton, self.raison = "bon", "revoked"
         self.appels, self.refus = [], {}
+        config = {"config": "stereo", "rate": 48000, "path_eq": "a.json", "gain_in_db": -3,
+                  "fx_bypass": ["reverb"]}
+        self.profils = [
+            {"id": 5, "name": "Salon", "description": "d", "config": config, "eq": {
+                "config": {"rate": 48000, "order": ["FL", "FR"]}, "configLayouts": config, "layouts": {},
+                "eqListe": {"FL": [{"@freq": "80"}], "FR": [{"@freq": "90"}]}}},
+            {"id": 6, "name": "Cassé", "config": config, "eq": None, "error": "layout inconnu"}]
+        self.audio, self.trames, self.ordres = None, [], []
+        self.etat_snap = {
+            "id": "Server.GetStatusLocal", "client": [],
+            "group": [{"id": "g1", "stream_id": "Fichiers", "clients": [{"id": "homecine-ha"}]}],
+            "streams": [{"id": "Fichiers", "status": "idle", "uri": {"path": "/tmp/f"}},
+                        {"id": "Spotify", "status": "playing", "uri": {"path": "/tmp/s"}}]}
         self.lecteurs, self.recus, self.sockets = [SPOTIFY, FICHIERS, LIGNE], [], []
 
     async def handler(self, request):
@@ -85,6 +98,40 @@ class FauxServeur:
             return web.json_response({"error": "Spotify dit non"}, status=500)
         return web.json_response({"items": [], "hasMore": False})
 
+    async def snap(self, request):
+        """Contrôle : l'état à l'ouverture, puis à chaque changement."""
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.send_json(self.etat_snap)
+        async for msg in ws:
+            self.ordres.append(msg.json())
+            if msg.json()["method"] != "Group.SetStream":
+                await ws.send_json({"method": msg.json()["method"], "error": "client inconnu"})
+                continue
+            self.etat_snap["group"][0]["stream_id"] = msg.json()["params"]["stream_id"]
+            await ws.send_json(self.etat_snap)
+        return ws
+
+    async def snaplive(self, request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        if request.cookies.get("TOKEN") != self.jeton:
+            await ws.send_json({"method": "SnapLive.AuthError", "reason": "revoked"})
+            await ws.close(code=1008)
+            return ws
+        self.audio = ws
+        async for msg in ws:
+            self.trames.append(msg.data)
+            if len(self.trames) == 2:   # Hello, puis Time une fois le flux choisi
+                await ws.send_bytes(b"son")
+        self.audio = None
+        return ws
+
+    async def eq(self, request):
+        corps = await request.json() if request.can_read_body else None
+        self.appels.append((request.method, request.path, corps))
+        return web.json_response(self.profils if request.method == "GET" else {"ok": True})
+
     async def pochette(self, request):
         assert request.headers["Authorization"] == "Bearer bon"
         return web.Response(body=b"image", content_type="image/jpeg")
@@ -99,6 +146,12 @@ async def serveur(monkeypatch):
     faux = FauxServeur()
     app = web.Application()
     app.router.add_get("/lecteur-live", faux.handler)
+    app.router.add_get("/Snap", faux.snap)
+    app.router.add_get("/snaplive", faux.snaplive)
+    app.router.add_post("/snap/restore", faux.biblio)
+    app.router.add_route("*", "/eq{reste:.*}", faux.eq)
+    app.router.add_get("/lecteur", lambda _: web.json_response([
+        {"id": 1, "config": {"StreamOutFifo": {"path-audio": "/tmp/s"}}}, {"id": 2, "config": None}]))
     app.router.add_get("/library/cover/default/track", faux.pochette)
     app.router.add_route("*", "/library/{reste:.*}", faux.biblio)
     app.router.add_put("/lecteur/{id}/{action}", faux.biblio)
@@ -336,3 +389,120 @@ async def test_page(hass, serveur, entree, hass_ws_client, hass_client, hass_cli
     await hass.config_entries.async_unload(entree.entry_id)
     assert "homecine" not in hass.data["frontend_panels"]
     assert (await appel("players"))["error"]["code"] == "homecine_error"
+
+
+async def test_visuels(hass, serveur, entree, hass_ws_client, hass_client_no_auth):
+    ws = await hass_ws_client(hass)
+
+    async def appel(type_, **params):
+        await ws.send_json_auto_id({"type": type_, **params})
+        return (await ws.receive_json())["result"]
+
+    assert await appel("homecine/streams") == [
+        {"id": "Fichiers", "playing": False, "players": []},
+        {"id": "Spotify", "playing": True, "players": [1]}]
+
+    # Le navigateur n'a que l'adresse signée
+    http = await hass_client_no_auth()
+    chemin = "/api/homecine/audio?stream=Spotify"
+    assert (await http.get(chemin)).status == 401
+    signe = (await appel("auth/sign_path", path=chemin))["path"]
+
+    page = await http.ws_connect(signe)
+    assert (await page.receive(timeout=5)).data == b"son"
+    assert [(o["method"], o["params"]) for o in serveur.ordres] == [
+        ("Group.SetStream", {"id": "g1", "stream_id": "Spotify"})]
+    hello, temps = serveur.trames
+    assert (hello[0], temps[0], len(temps)) == (5, 4, 34)
+    assert int.from_bytes(hello[22:26], "little") == len(hello) - 26
+
+    # Repris ailleurs : le code arrive jusqu'à la page
+    await serveur.audio.close(code=4000, message=b"ailleurs")
+    fin = await page.receive(timeout=5)
+    assert (fin.data, fin.extra) == (4000, "ailleurs")
+
+    # Page fermée : l'écoute s'arrête aussi côté HomeCine
+    page = await http.ws_connect(signe)
+    await attendre(hass, lambda: serveur.audio)
+    await page.close()
+    await attendre(hass, lambda: not serveur.audio)
+
+    # Groupé avec une enceinte : on ne touche pas à son flux
+    serveur.ordres.clear()
+    serveur.etat_snap["group"][0].update(
+        stream_id="Fichiers", clients=[{"id": "homecine-ha"}, {"id": "salon"}])
+    page = await http.ws_connect(signe)
+    while (fin := await page.receive(timeout=5)).type is WSMsgType.BINARY:
+        pass
+    assert (fin.data, "groupé" in fin.extra) == (1011, True)
+    assert serveur.ordres == []
+
+    # Intégration retirée : le son s'arrête
+    serveur.etat_snap["group"][0]["clients"].pop()
+    page = await http.ws_connect(signe)
+    await attendre(hass, lambda: serveur.audio)
+    await hass.config_entries.async_unload(entree.entry_id)
+    while (fin := await page.receive(timeout=5)).type is WSMsgType.BINARY:
+        pass
+    assert fin.data == 1001
+
+
+async def test_snapcast(hass, serveur, entree, hass_ws_client):
+    ws = await hass_ws_client(hass)
+
+    async def envoyer(type_, **params):
+        await ws.send_json_auto_id({"type": f"homecine/{type_}", **params})
+
+    await envoyer("snap_command", method="Server.DeleteDisconnected")
+    assert not (await ws.receive_json())["success"]   # personne n'écoute Snapcast
+
+    await envoyer("snap")
+    abonnement = (await ws.receive_json())["id"]
+    assert (await ws.receive_json())["event"]["group"][0]["stream_id"] == "Fichiers"
+
+    await envoyer("snap_command", method="Group.SetStream", params={"id": "g1", "stream_id": "Spotify"})
+    recus = [await ws.receive_json(), await ws.receive_json()]
+    etat_recu = next(m["event"] for m in recus if m["type"] == "event")
+    assert etat_recu["group"][0]["stream_id"] == "Spotify"
+    # Un refus de HomeCine arrive à la page
+    await envoyer("snap_command", method="Server.DeleteClient", params={"id": "x"})
+    recus = [await ws.receive_json(), await ws.receive_json()]
+    assert "client inconnu" in [m["event"].get("error") for m in recus if m["type"] == "event"]
+    await envoyer("snap_command", method="Server.Autre")
+    assert (await ws.receive_json())["error"]["code"] == "invalid_format"
+
+    await envoyer("snap_restore")
+    assert (await ws.receive_json())["success"]
+    assert serveur.appels[-1][:2] == ("POST", "/snap/restore")
+
+    await ws.send_json_auto_id({"type": "unsubscribe_events", "subscription": abonnement})
+    assert (await ws.receive_json())["success"]
+    await attendre(hass, lambda: not entree.runtime_data._snaps)
+
+
+async def test_egaliseur(hass, serveur, entree, hass_ws_client):
+    ws = await hass_ws_client(hass)
+
+    async def appel(type_, **params):
+        serveur.appels.clear()
+        await ws.send_json_auto_id({"type": f"homecine/{type_}", **params})
+        return await ws.receive_json()
+
+    salon, casse = (await appel("eq"))["result"]
+    assert (salon["order"], salon["fx_bypass"], salon["channel_fx"]) == (["FL", "FR"], ["reverb"], None)
+    assert casse == {"id": 6, "name": "Cassé", "error": "layout inconnu"}
+
+    # Seul le canal retouché change ; les réglages du profil restent
+    config = serveur.profils[0]["config"]
+    await appel("eq_bands", profile_id=5, bands={"FR": [{"@freq": "100"}]})
+    assert serveur.appels[1:] == [("POST", "/eq/q", {
+        "configLayouts": config, "eqListe": {"FL": [{"@freq": "80"}], "FR": [{"@freq": "100"}]}})]
+
+    await appel("eq_effects", profile_id=5, channel_fx={"FL": {"mute": True}}, reverb_room={}, fx_bypass=[])
+    attendu = {k: v for k, v in config.items() if k != "fx_bypass"} | {"channel_fx": {"FL": {"mute": True}}}
+    assert serveur.appels[1:] == [
+        ("PUT", "/eq/5", {"name": "Salon", "description": "d", "config": attendu})]
+
+    for perdu in (6, 7):   # illisible, supprimé : rien n'est écrit
+        assert not (await appel("eq_bands", profile_id=perdu, bands={}))["success"]
+        assert len(serveur.appels) == 1

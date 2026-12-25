@@ -14,7 +14,12 @@ const NAV = [
   ["playlists", "Playlists", "mdi:playlist-music"],
   ["categories", "Dossiers et genres", "mdi:folder-music"],
   ["liked", "J'aime", "mdi:heart"],
+  ["snapcast", "Snapcast", "mdi:speaker-wireless"],
+  ["eq", "Égaliseur", "mdi:equalizer"],
+  ["visuals", "Visuels", "mdi:waveform"],
 ];
+/** Rubriques dans leur propre fichier (`<nom>.js`), chargé à l'ouverture. */
+const MODULES = ["snapcast", "eq", "visuals"];
 const TITLES = Object.fromEntries(NAV);
 const SOURCES = {
   fileplayer: ["Fichiers", "mdi:folder-music"],
@@ -96,10 +101,12 @@ class HomeCinePanel extends HTMLElement {
   connectedCallback() {
     this._timer = setInterval(() => this._tick(), 1000);
     if (this._shell && !this._unsubscribe) this._subscribe();
+    if (this._shell && MODULES.includes(this._stack[0].view)) this._render();
   }
 
   disconnectedCallback() {
     clearInterval(this._timer);
+    this._stopModule();
     this._unsubscribe?.();
     this._unsubscribe = null;
     for (const cover of this._covers.values()) cover.then((url) => url && URL.revokeObjectURL(url));
@@ -188,6 +195,7 @@ class HomeCinePanel extends HTMLElement {
     this._track = null;
     this._onState();
     this._renderQueue();
+    this._module?.suivre?.(player.id);
   }
 
   /** Une source ne joue que sur un lecteur de son type. */
@@ -280,17 +288,17 @@ class HomeCinePanel extends HTMLElement {
   }
 
   /** Curseur qui ne bouge pas tout seul tant qu'on le tient. */
-  _slider(label, send) {
-    const input = h("input", { type: "range", min: 0, max: 100, value: 0, "aria-label": label });
+  _slider(label, send, { min = 0, max = 100, step = 1 } = {}) {
+    const input = h("input", { type: "range", min, max, step, value: min, "aria-label": label });
     const paint = () => input.style.setProperty(
-      "--fill", `${(100 * input.value) / (Number(input.max) || 1)}%`);
+      "--fill", `${(100 * (input.value - min)) / (input.max - min || 1)}%`);
     input.addEventListener("input", () => { input._held = true; paint(); });
     input.addEventListener("change", () => {
       input._held = false;
       input._until = Date.now() + 1500; // le temps que l'état revienne du serveur
       send(Number(input.value));
     });
-    input._set = (value, max = 100) => {
+    input._set = (value, max = input.max) => {
       if (input._held || Date.now() < (input._until || 0)) return;
       input.max = max;
       input.value = value;
@@ -475,6 +483,7 @@ class HomeCinePanel extends HTMLElement {
   _render() {
     const page = this._stack.at(-1);
     const root = this._stack[0].view;
+    this._stopModule();
     for (const b of this._navButtons) {
       if (b.dataset.view === root) b.setAttribute("aria-current", "page");
       else b.removeAttribute("aria-current");
@@ -492,6 +501,7 @@ class HomeCinePanel extends HTMLElement {
     if (page.view === "home") this._pageHome();
     else if (page.view === "search") this._pageSearch(page);
     else if (page.view === "item") this._pageItem(page);
+    else if (MODULES.includes(page.view)) this._pageModule(page.view);
     else this._pageList(page.view);
   }
 
@@ -616,6 +626,28 @@ class HomeCinePanel extends HTMLElement {
     }
     this._endless("track", (page) =>
       this._library(kind, { source: item.source, item_id: id, sub: "tracks", page }));
+  }
+
+  _pageModule(name) {
+    const box = h("div", { class: `module ${name}` }, this._loading());
+    this._main.append(box);
+    // Même `?v=` que la page : sinon le navigateur garderait l'ancien fichier après une mise à jour.
+    this._load(() => import(`./${name}.js${new URL(import.meta.url).search}`), box, ({ monter }) => {
+      if (!box.isConnected) return; // page quittée pendant le chargement
+      this._module = monter({
+        box, h, icon, iconButton,
+        slider: (...args) => this._slider(...args),
+        toast: (...args) => this._toast(...args),
+        ws: (type, data) => this._ws(type, data),
+        hass: () => this._hass,
+        playerId: this._selected?.id,
+      });
+    });
+  }
+
+  _stopModule() {
+    this._module?.arreter();
+    this._module = null;
   }
 
   // ── Listes ───────────────────────────────────────────────────────────────
@@ -836,6 +868,49 @@ section > h2, main > h2 { margin-bottom: 12px; }
 .search { width: 100%; max-width: 560px; font: inherit; font-size: 16px; color: var(--text); background: var(--raised);
   border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; display: block; }
 .empty { color: var(--muted); padding: 24px 8px; }
+
+.barre { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
+.barre .fin { margin-left: auto; }
+.bouton { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 999px; background: var(--raised); font-weight: 550; }
+.bouton ha-icon { --mdc-icon-size: 18px; }
+.bouton.vif { background: var(--accent); color: var(--on-accent); }
+.bouton[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+select.champ { font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--line);
+  border-radius: 8px; padding: 7px 10px; min-width: 0; max-width: 100%; }
+.cartes { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); align-items: start; }
+.carte { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; min-width: 0; }
+.carte-tete { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
+.carte-tete h2, .carte-tete h3 { flex: 1; min-width: 0; margin: 0; }
+h3 { font-size: 15px; font-weight: 600; margin: 0; }
+.ligne { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ligne > .nom { color: var(--muted); font-size: 13px; flex: 0 0 96px; }
+.ligne > select { flex: 1; }
+.empile { flex-wrap: wrap; }
+.empile > .nom { flex: 1; }
+.ligne.empile > input[type=range] { order: 1; flex: 1 0 100%; }
+.valeur { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); min-width: 62px; text-align: right; }
+.hp { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
+.hp summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 6px 0; }
+.carte .ligne + .ligne { margin-top: 8px; }
+.note { color: var(--muted); font-size: 13px; margin-bottom: 12px; }
+.courbe { width: 100%; height: 260px; display: block; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 14px; }
+.coupe { opacity: .45; }
+
+.visuals { display: flex; flex-direction: column; min-height: 100%; }
+.visuals .chips { padding-bottom: 10px; flex: none; }
+.visuel-options { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 6px; }
+.flux { font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--line);
+  border-radius: 8px; padding: 7px 10px; min-width: 0; max-width: 50%; }
+.scene-cadre { position: relative; flex: 1; display: flex; min-height: 280px; border-radius: 10px; overflow: hidden; }
+.scene { flex: 1; min-width: 0; display: grid; gap: 8px; align-content: start;
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); }
+.scene.seul { grid-template: minmax(0, 1fr) / minmax(0, 1fr); align-content: stretch; }
+.ecran { position: relative; aspect-ratio: 16 / 10; background: #000; border-radius: 10px; overflow: hidden; }
+.scene.seul .ecran { aspect-ratio: auto; }
+.ecran canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ecran span { position: absolute; top: 8px; left: 10px; font: 12px ui-monospace, Menlo, monospace; color: #7fe3ff; }
+.scene-etat { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 14px; padding: 16px; text-align: center; background: rgb(0 0 0 / .75); color: #d4d4d8; }
 
 .players { display: flex; flex-direction: column; gap: 6px; }
 .players.wide { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }

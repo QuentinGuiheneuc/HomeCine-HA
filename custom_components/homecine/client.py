@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+import json
 import logging
+import struct
 import time
 from typing import Any
 from urllib.parse import quote
@@ -23,8 +26,19 @@ API_TIMEOUT = 30
 SILENCE_TIMEOUT = 45
 SEEK_TOLERANCE_MS = 2000
 START_TIMEOUT = 10
+SNAP_TIMEOUT = 10
+# Snapcast reconnaît un client par cet identifiant : fixe, il garde son groupe.
+SNAP_CLIENT = "homecine-ha"
+SNAP_HELLO, SNAP_TIME = 5, 4
 
 HEARTBEAT_KEYS = ("alive", "playing", "paused", "volume", "device_type", "supports_volume")
+
+
+def _snap_message(kind: int, body: bytes) -> bytes:
+    """Message du protocole binaire Snapcast : en-tête de 26 octets, puis le corps."""
+    now = time.time()
+    sent = int(now), int(now % 1 * 1_000_000)
+    return struct.pack("<HHHiiiiI", kind, 0, 0, *sent, 0, 0, len(body)) + body
 
 
 class HomeCineError(Exception):
@@ -129,6 +143,7 @@ class HomeCineClient:
         self.players: dict[int, dict[str, Any]] = {}
         # Files d'attente et « j'aime » : pour la page HomeCine, pas pour les entités.
         self._message_listeners: list[Callable[[dict[str, Any]], None]] = []
+        self._snaps: list[aiohttp.ClientWebSocketResponse] = []
 
     @property
     def connected(self) -> bool:
@@ -239,6 +254,143 @@ class HomeCineClient:
         except (aiohttp.ClientError, TimeoutError) as err:
             _LOGGER.debug("Pochette indisponible : %s", type(err).__name__)
         return None, None
+
+    @asynccontextmanager
+    async def _open(self, path: str) -> AsyncIterator[aiohttp.ClientWebSocketResponse]:
+        """Un autre canal temps réel du même serveur."""
+        try:
+            async with asyncio.timeout(SNAP_TIMEOUT):
+                ws = await self._session.ws_connect(
+                    self._url.with_path(path),
+                    headers={"Cookie": f"TOKEN={quote(self._token, safe='')}"},
+                    timeout=aiohttp.ClientWSTimeout(ws_receive=SILENCE_TIMEOUT),
+                )
+            async with ws:
+                yield ws
+        except (aiohttp.ClientError, TimeoutError, TypeError, ValueError) as err:
+            raise HomeCineError(f"Snapcast injoignable ({type(err).__name__})") from err
+
+    @staticmethod
+    async def _snap_state(snap: aiohttp.ClientWebSocketResponse) -> dict[str, Any]:
+        """Prochain état envoyé par `/Snap` : un dès l'ouverture, puis à chaque changement."""
+        while True:
+            state = await snap.receive_json()
+            if isinstance(state, dict) and "group" in state:
+                return state
+
+    async def watch_snap(self, show: Callable[[dict[str, Any]], None]) -> None:
+        """Transmet ce que dit `/Snap` (états, refus) jusqu'à annulation."""
+        while True:
+            try:
+                async with self._open("/Snap") as snap:
+                    self._snaps.append(snap)
+                    try:
+                        while True:
+                            show(await snap.receive_json())
+                    finally:
+                        self._snaps.remove(snap)
+            except HomeCineError as err:
+                show({"error": str(err)})
+            await asyncio.sleep(RECONNECT_DELAY)
+
+    async def command_snap(self, method: str, params: dict[str, Any]) -> None:
+        if not self._snaps:
+            raise HomeCineError("Snapcast n'est pas connecté")
+        try:
+            await self._snaps[-1].send_json({"method": method, "params": params})
+        except (aiohttp.ClientError, ConnectionError) as err:
+            raise HomeCineError("commande non envoyée") from err
+
+    async def eq_profile(self, eq_id: int) -> dict[str, Any]:
+        """Profil relu juste avant d'écrire : l'API remplace tout, FrontHome a pu le changer."""
+        for profile in await self.request("GET", "/eq"):
+            if profile["id"] == eq_id:
+                if not profile.get("eq"):
+                    raise HomeCineError(profile.get("error") or "profil illisible")
+                return profile
+        raise HomeCineError("ce profil n'existe plus")
+
+    async def streams(self) -> list[dict[str, Any]]:
+        """Flux Snapcast, avec les lecteurs qui y jouent (même tube)."""
+        async with self._open("/Snap") as snap, asyncio.timeout(SNAP_TIMEOUT):
+            state = await self._snap_state(snap)
+        pipes = {
+            row["id"]: ((row.get("config") or {}).get("StreamOutFifo") or {}).get("path-audio")
+            for row in await self.request("GET", "/lecteur")
+        }
+        return [
+            {
+                "id": stream["id"],
+                "playing": stream.get("status") == "playing",
+                "players": [
+                    player_id
+                    for player_id, pipe in pipes.items()
+                    if pipe and pipe == (stream.get("uri") or {}).get("path")
+                ],
+            }
+            for stream in state["streams"]
+        ]
+
+    async def relay_audio(
+        self, stream_id: str, send: Callable[[bytes], Awaitable[None]]
+    ) -> tuple[int, str]:
+        """Relaie le son d'un flux jusqu'à la fermeture ; en rend le code et la raison."""
+        async with self._open("/snaplive") as audio:
+            hello = json.dumps({
+                "MAC": "00:00:00:00:00:00", "HostName": "Home Assistant", "Version": "0.17.1",
+                "ClientName": "HomeCine-HA", "OS": "web", "Arch": "web", "Instance": 1,
+                "ID": SNAP_CLIENT, "SnapStreamProtocolVersion": 2,
+            }).encode()
+            await audio.send_bytes(
+                _snap_message(SNAP_HELLO, struct.pack("<I", len(hello)) + hello)
+            )
+            drive = asyncio.create_task(self._drive_audio(audio, stream_id))
+            try:
+                while True:
+                    msg = await audio.receive()
+                    if msg.type is aiohttp.WSMsgType.BINARY:
+                        await send(msg.data)
+                    elif msg.type is aiohttp.WSMsgType.TEXT:  # seul texte prévu : un refus
+                        raise HomeCineAuthError("HomeCine refuse l'accès au son")
+                    else:
+                        break
+                if msg.type is not aiohttp.WSMsgType.CLOSE:
+                    await drive  # fermé d'ici, ou connexion perdue : finit toujours par une erreur
+                return msg.data or 1011, msg.extra or ""
+            finally:
+                drive.cancel()
+
+    async def _drive_audio(
+        self, audio: aiohttp.ClientWebSocketResponse, stream_id: str
+    ) -> None:
+        """Choisit le flux, puis entretient la connexion."""
+        try:
+            await self._route_audio(stream_id)
+            while True:
+                await audio.send_bytes(_snap_message(SNAP_TIME, bytes(8)))
+                await asyncio.sleep(1)
+        finally:
+            await audio.close()
+
+    async def _route_audio(self, stream_id: str) -> None:
+        async with self._open("/Snap") as snap, asyncio.timeout(SNAP_TIMEOUT):
+            while True:
+                state = await self._snap_state(snap)
+                for group in state["group"]:
+                    clients = [client["id"] for client in group["clients"]]
+                    if SNAP_CLIENT not in clients:
+                        continue
+                    if group["stream_id"] == stream_id:
+                        return
+                    if len(clients) > 1:
+                        # Changer le flux du groupe changerait aussi celui des enceintes.
+                        raise HomeCineError(
+                            "« HomeCine-HA » est groupé avec des enceintes : sortez-le du groupe"
+                        )
+                    await snap.send_json({
+                        "jsonrpc": "2.0", "id": 1, "method": "Group.SetStream",
+                        "params": {"id": group["id"], "stream_id": stream_id},
+                    })
 
     async def send(self, method: str, **params: Any) -> None:
         if self._ws is None or self._ws.closed:

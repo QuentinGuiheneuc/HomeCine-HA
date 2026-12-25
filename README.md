@@ -36,7 +36,33 @@ navigateur.
   démarre s'il est arrêté.
 - « J'aime » et playlists maison sont ceux du compte HomeCine utilisé par l'intégration.
 - Tous les utilisateurs de Home Assistant y ont accès.
-- L'égaliseur, les appareils et les réglages restent dans FrontHome.
+- Appareils, réglage des lecteurs, Bluetooth, VBAN, SendSpin, commandes et administration restent
+  dans FrontHome.
+
+### Snapcast
+
+Groupes, son joué, volumes (groupe et enceinte), nom, routage des canaux, enceintes hors ligne.
+
+- Le volume d'un groupe bouge ses enceintes en proportion : les écarts entre elles restent.
+- Pour un nouveau groupe : choisir « Seul, à part » sur une enceinte, puis y déplacer les autres.
+- « Restaurer » remet les groupes, noms, flux et volumes enregistrés par HomeCine.
+
+### Égaliseur
+
+Bandes et effets par canal, et salle de réverbération, pour chaque profil existant.
+
+- Les bandes partent avec « Enregistrer ». Les effets s'appliquent tout de suite.
+- Créer un profil, les presets et les layouts restent dans FrontHome.
+
+### Visuels
+
+Les 11 visuels de FrontHome (Relief, Barres, Spectrogramme 3D…), dessinés sur le son en cours,
+par canal ou combinés.
+
+- Il faut Snapcast : un lecteur qui n'y envoie pas son son n'a pas de visuel. Flux PCM ou FLAC.
+- Home Assistant relaie le flux audio entier, seulement tant que la page Visuels est affichée.
+  Dans Snapcast, il apparaît comme un client « HomeCine-HA », à laisser hors des groupes d'enceintes.
+- Un seul écran à la fois par compte HomeCine, FrontHome compris : le dernier ouvert prend la main.
 
 ## Limites
 
