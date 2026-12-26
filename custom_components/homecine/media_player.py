@@ -183,7 +183,7 @@ class HomeCinePlayer(MediaPlayerEntity):
 
     async def _send(self, command: str, **params: Any) -> None:
         try:
-            await self._client.send(f"Lecteur.{command}", id=self._id, **params)
+            await self._client.control(self._id, command, **params)
         except HomeCineError as err:
             raise HomeAssistantError(str(err)) from err
 
@@ -208,7 +208,9 @@ class HomeCinePlayer(MediaPlayerEntity):
             raise HomeAssistantError(str(err)) from err
 
     async def async_media_pause(self) -> None:
-        await self._send("Pause")
+        # Déjà arrêté : « tout mettre en pause » ne doit pas échouer pour lui.
+        if self._player.get("alive"):
+            await self._send("Pause")
 
     async def async_media_next_track(self) -> None:
         await self._send("Next")

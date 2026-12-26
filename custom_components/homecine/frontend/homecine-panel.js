@@ -244,11 +244,14 @@ class HomeCinePanel extends HTMLElement {
     const name = item.title || item.name;
     this._toast(add ? `Ajout de « ${name} »…` : `Lecture de « ${name} »…`);
     try {
-      await this._ws("play", {
+      const recu = await this._ws("play", {
         media_type: type, item, add, ...(player && { player_id: player.id }),
       });
       if (player) this._select(player);
-      this._toast(`${add ? "Ajouté à la file" : "Lecture"}${player ? ` · ${player.name}` : ""}`);
+      const ignores = own && recu?.skipped;
+      this._toast(`${add ? "Ajouté à la file" : "Lecture"}${player ? ` · ${player.name}` : ""}${
+        ignores ? ` · ${ignores} titre${ignores > 1 ? "s" : ""} non lancé${ignores > 1 ? "s" : ""} (lecteur arrêté ou titre indisponible)` : ""}`,
+      Boolean(ignores));
       // HomeCine accepte la demande avant de savoir si le son sort.
       const demande = this._demande = {};
       if (player && !add) {

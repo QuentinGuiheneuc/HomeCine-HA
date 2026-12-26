@@ -321,7 +321,7 @@ async def test_commandes(hass, serveur, entree):
             ("SetShuffle", {"value": True}), ("SetRepeat", {"value": "track"}))]
 
 
-async def test_lecture(hass, serveur, entree):
+async def test_lecture(hass, serveur, entree, hass_ws_client):
     async def lire():
         serveur.appels.clear()
         await hass.services.async_call(
@@ -338,9 +338,20 @@ async def test_lecture(hass, serveur, entree):
     assert str(erreur.value) == refus
     serveur.refus = {}
 
-    # Arrêté : démarré d'abord
+    # Arrêté : un réglage est refusé ici, une pause n'a rien à faire, « Lecture » le démarre d'abord
     await serveur.battement([{**SPOTIFY, "alive": False}, FICHIERS, LIGNE])
     await attendre(hass, lambda: etat(hass, "salon").state == "off")
+    salon = {"entity_id": "media_player.homecine_salon"}
+    with pytest.raises(HomeAssistantError, match="arrêté"):
+        await hass.services.async_call(
+            "media_player", "volume_set", {**salon, "volume_level": 0.5}, blocking=True)
+    await hass.services.async_call("media_player", "media_pause", salon, blocking=True)
+    ws = await hass_ws_client(hass)
+    for commande, accepte in (("ClearQueue", False), ("GetLike", True)):
+        await ws.send_json_auto_id({"type": "homecine/command", "player_id": 1, "command": commande})
+        assert (await ws.receive_json())["success"] is accepte
+    await attendre(hass, lambda: serveur.recus)
+    assert serveur.recus == [{"method": "Lecteur.GetLike", "id": 1}]
     await lire()
     assert serveur.appels == [("PUT", "/lecteur/1/start", {}), reprise]
 

@@ -532,6 +532,12 @@ class HomeCineClient:
                         "params": {"id": group["id"], "stream_id": stream_id},
                     })
 
+    async def control(self, player_id: int, command: str, **params: Any) -> None:
+        """Commande à un lecteur en marche : le refus du serveur n'irait que dans le journal."""
+        if not self.players.get(player_id, {}).get("alive"):
+            raise HomeCineError("ce lecteur est arrêté : le démarrer d'abord")
+        await self.send(f"Lecteur.{command}", id=player_id, **params)
+
     async def send(self, method: str, **params: Any) -> None:
         if self._ws is None or self._ws.closed:
             raise HomeCineError("non connecté à HomeCine")

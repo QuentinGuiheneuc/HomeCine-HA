@@ -78,7 +78,8 @@ CONFIG_PARTS = {
     "input": ("pcm_device", "rate", "channels", "periodsize"),
     "output": ("layout", "rate", "master_gain_db"),
 }
-COMMANDS = ("GetQueue", "GetLike", "ToggleLike", "ClearQueue", "RemoveFromQueue", "MoveInQueue")
+QUEUE_COMMANDS = ("ClearQueue", "RemoveFromQueue", "MoveInQueue")
+COMMANDS = ("GetQueue", "GetLike", "ToggleLike", *QUEUE_COMMANDS)
 
 
 async def async_setup_api(hass: HomeAssistant) -> None:
@@ -324,9 +325,11 @@ async def ws_playback_problem(hass: HomeAssistant, msg: dict[str, Any]) -> str |
 )
 @_reply
 async def ws_command(hass: HomeAssistant, msg: dict[str, Any]) -> None:
-    await _client(hass).send(
-        f"Lecteur.{msg['command']}", id=msg["player_id"], **msg["params"]
-    )
+    client, command = _client(hass), msg["command"]
+    if command in QUEUE_COMMANDS:
+        await client.control(msg["player_id"], command, **msg["params"])
+    else:
+        await client.send(f"Lecteur.{command}", id=msg["player_id"], **msg["params"])
 
 
 @websocket_api.websocket_command({vol.Required("type"): "homecine/subscribe"})
