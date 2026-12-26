@@ -96,6 +96,8 @@ export function monter({ box, h, icon, sourceOf, etatDe, arretVoulu, toast, ws }
         ["Volume initial", avec(c["initial-volume"] ?? c.volume, "%")],
         ["Égaliseur", l.eq || "Aucun"],
         ["Compte", compte(l.account)],
+        // Absent vaut « à distance », comme sur le serveur.
+        ["Visible", l.type === "spotify" ? (ouiNon(c.login) === "Non" ? "À la maison seulement" : "À la maison et à distance") : null],
       ]),
       l.account && !l.account.connected && note("Compte à reconnecter dans FrontHome."),
       surFifo && l.fifo && !l.fifo.exists && note("Le FIFO n'existe pas sur le disque : à recréer dans FrontHome."),

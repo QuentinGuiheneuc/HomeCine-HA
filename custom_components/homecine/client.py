@@ -96,19 +96,32 @@ class HomeCineApi:
                 timeout=aiohttp.ClientTimeout(total=API_TIMEOUT),
             ) as resp:
                 if resp.status in (401, 403):
-                    raise HomeCineAuthError("identifiants refusés")
+                    raise await self._refusal(resp)
                 if resp.status == 429:
                     raise HomeCineRateLimitError("trop de demandes, réessayez plus tard")
                 if resp.status == 404:
                     raise HomeCineUnsupportedError("introuvable sur le serveur")
                 reply = await resp.json()
                 if resp.status >= 400:
-                    raise HomeCineError(
-                        str(reply.get("error") or reply.get("message") or f"réponse {resp.status} du serveur")
-                    )
+                    error = str(reply.get("error") or reply.get("message") or f"réponse {resp.status} du serveur")
+                    raise HomeCineError(error.removeprefix("Error: "))
                 return reply
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise HomeCineError(f"API injoignable ({type(err).__name__})") from err
+
+    @staticmethod
+    async def _refusal(resp: aiohttp.ClientResponse) -> HomeCineError:
+        """Un 403 peut viser une source fermée ou un droit manquant : le jeton, lui, est bon."""
+        try:
+            reply = await resp.json()
+        except (aiohttp.ContentTypeError, ValueError):
+            reply = None
+        if resp.status == 403 and isinstance(reply, dict):
+            if reply.get("librairie"):
+                return HomeCineError(str(reply.get("error") or f"source {reply['librairie']} fermée"))
+            if reply.get("droit"):
+                return HomeCineError(f"le jeton de Home Assistant n'a pas le droit « {reply['droit']} »")
+        return HomeCineAuthError("identifiants refusés")
 
     async def login(self, email: str, password: str) -> str:
         """Jeton de session, valable 15 minutes."""

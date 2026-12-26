@@ -200,7 +200,12 @@ class HomeCinePlayer(MediaPlayerEntity):
         await self._power("stop")
 
     async def async_media_play(self) -> None:
-        await self._send("Resume")
+        # Par l'API et non le WebSocket : HomeCine peut refuser (compte Spotify pris ailleurs), et le dit ici.
+        try:
+            await self._client.ensure_started(self._id)
+            await self._client.request("POST", f"/lecteur/{self._id}/command", {"cmd": "resume"})
+        except HomeCineError as err:
+            raise HomeAssistantError(str(err)) from err
 
     async def async_media_pause(self) -> None:
         await self._send("Pause")

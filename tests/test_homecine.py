@@ -93,10 +93,15 @@ class FauxServeur:
         corps = await request.json() if request.can_read_body else None
         self.appels.append((request.method, request.raw_path, corps))
         if request.path.endswith("/start"):
+            ligne = next(x for x in self.lecteurs if x["id"] == int(request.match_info["id"]))
             await self.sockets[-1].send_json(
-                {"method": "Lecteur.Update", "id": 3, "data": {**LIGNE, "alive": True}})
+                {"method": "Lecteur.Update", "id": ligne["id"], "data": {**ligne, "alive": True}})
+        if request.path in self.refus:
+            return web.json_response({"error": self.refus[request.path]}, status=500)
         if (corps or {}).get("id") == "panne":
             return web.json_response({"error": "Spotify dit non"}, status=500)
+        if refus := self.refus.get((corps or {}).get("id")):
+            return web.json_response(refus, status=403)
         return web.json_response({"items": [], "hasMore": False})
 
     async def snap(self, request):
@@ -186,7 +191,7 @@ async def serveur(monkeypatch):
     app.router.add_get("/lecteur", lambda _: web.json_response([
         {"id": 1, "name": "Salon", "type": "deezer", "isStarting": 1, "conf_eq": 5, "isStart": {"alive": True},
          "token": {"userId": 7, "connected": True, "verified": True, "expiresAt": 9},
-         "config": {"arl": "secret", "typeStream": "StreamOutFifo", "eq": {"path-eq": "x"},
+         "config": {"arl": "secret", "login": False, "typeStream": "StreamOutFifo", "eq": {"path-eq": "x"},
                     "StreamOutFifo": {"path-audio": "/tmp/s", "channels": 8}, "vban": None}},
         {"id": 2, "name": "Neuf", "type": "radio", "isStarting": 0, "conf_eq": None, "config": "no data"}]))
     app.router.add_get("/fifo", lambda _: web.json_response([
@@ -194,6 +199,7 @@ async def serveur(monkeypatch):
     app.router.add_get("/library/cover/default/track", faux.pochette)
     app.router.add_route("*", "/library/{reste:.*}", faux.biblio)
     app.router.add_put("/lecteur/{id}/{action}", faux.biblio)
+    app.router.add_post("/lecteur/{id}/command", faux.biblio)
     for chemin in ("/login", "/logout", "/user/tokens"):
         app.router.add_post(chemin, faux.api)
     async with TestServer(app) as srv:
@@ -263,7 +269,8 @@ async def test_ajout_par_compte(hass, serveur):
     assert (await essai(ws_port=1))["errors"] == {"base": "cannot_connect"}
     assert serveur.appels == [("/login", ""), ("/logout", "session")]
     for chemin, code, erreur in (
-        ("/login", 429, "too_many_attempts"), ("/user/tokens", 404, "unsupported")):
+        ("/login", 429, "too_many_attempts"), ("/user/tokens", 404, "unsupported"),
+        ("/user/tokens", 403, "invalid_auth")):
         serveur.refus = {chemin: code}
         assert (await essai())["errors"] == {"base": erreur}
     serveur.refus = {}
@@ -298,7 +305,7 @@ async def test_etats(hass, entree):
 
 async def test_commandes(hass, serveur, entree):
     for service, params in (
-        ("media_play", {}), ("media_pause", {}), ("media_next_track", {}),
+        ("media_pause", {}), ("media_next_track", {}),
         ("media_previous_track", {}), ("media_seek", {"seek_position": 12.5}),
         ("volume_set", {"volume_level": 0.29}), ("shuffle_set", {"shuffle": True}),
         ("repeat_set", {"repeat": "one"}),
@@ -306,12 +313,36 @@ async def test_commandes(hass, serveur, entree):
         await hass.services.async_call(
             "media_player", service,
             {"entity_id": "media_player.homecine_fichiers", **params}, blocking=True)
-    await attendre(hass, lambda: len(serveur.recus) == 8)
+    await attendre(hass, lambda: len(serveur.recus) == 7)
     assert serveur.recus == [
         {"method": f"Lecteur.{m}", "id": 2, **p} for m, p in (
-            ("Resume", {}), ("Pause", {}), ("Next", {}), ("Prev", {}),
+            ("Pause", {}), ("Next", {}), ("Prev", {}),
             ("Seek", {"position_ms": 12500}), ("SetVolume", {"value": 29}),
             ("SetShuffle", {"value": True}), ("SetRepeat", {"value": "track"}))]
+
+
+async def test_lecture(hass, serveur, entree):
+    async def lire():
+        serveur.appels.clear()
+        await hass.services.async_call(
+            "media_player", "media_play", {"entity_id": "media_player.homecine_salon"}, blocking=True)
+
+    reprise = ("POST", "/lecteur/1/command", {"cmd": "resume"})
+    await lire()
+    assert serveur.appels == [reprise]
+
+    refus = "ce compte Spotify joue déjà sur « Salon » : choisir une musique pour la lancer ici"
+    serveur.refus = {"/lecteur/1/command": f"Error: {refus}"}
+    with pytest.raises(HomeAssistantError) as erreur:
+        await lire()
+    assert str(erreur.value) == refus
+    serveur.refus = {}
+
+    # Arrêté : démarré d'abord
+    await serveur.battement([{**SPOTIFY, "alive": False}, FICHIERS, LIGNE])
+    await attendre(hass, lambda: etat(hass, "salon").state == "off")
+    await lire()
+    assert serveur.appels == [("PUT", "/lecteur/1/start", {}), reprise]
 
 
 async def test_battement(hass, serveur, entree):
@@ -412,6 +443,17 @@ async def test_page(hass, serveur, entree, hass_ws_client, hass_client, hass_cli
     assert serveur.appels == [("POST", "/library/db-playlists/7/play", {"mode": "replace"})]
     refus = await appel("play", player_id=1, media_type="album", item={"source": "spotify", "id": "panne"})
     assert refus["error"]["message"] == "Spotify dit non"
+    # 403 : la source ou le droit, pas le jeton
+    fermee = "librairie désactivée pour ce compte"
+    serveur.refus = {
+        "coupee": {"error": fermee, "librairie": "spotify", "raison": "coupee"},
+        "droit": {"error": "Admin required", "droit": "cles"}, "autre": ["librairie"]}
+    for item_id, message in (
+        ("coupee", fermee), ("droit", "le jeton de Home Assistant n'a pas le droit « cles »"),
+        ("autre", "identifiants refusés")):
+        refus = await appel("play", player_id=1, media_type="album", item={"source": "spotify", "id": item_id})
+        assert refus["error"]["message"] == message
+    serveur.refus = {}
 
     # Lecteur arrêté : démarré d'abord
     await serveur.battement([SPOTIFY, FICHIERS, {**LIGNE, "alive": False}])
@@ -704,7 +746,7 @@ async def test_lecteurs(hass, serveur, entree, hass_ws_client):
         "id": 1, "name": "Salon", "type": "deezer", "alive": True, "autostart": True, "eq": "Salon",
         "account": {"connected": True, "verified": True, "expiresAt": 9},
         "fifo": {"label": "Multiroom", "enabled": True, "exists": False},
-        "config": {**vides, "typeStream": "StreamOutFifo",
+        "config": {**vides, "typeStream": "StreamOutFifo", "login": False,
                    "StreamOutFifo": {"path-audio": "/tmp/s", "channels": 8}}}
     assert neuf == {
         "id": 2, "name": "Neuf", "type": "radio", "alive": False, "autostart": False, "eq": None,

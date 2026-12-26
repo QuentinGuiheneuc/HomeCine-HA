@@ -34,7 +34,8 @@ navigateur.
 
 - Une source ne joue que sur un lecteur de son type : la page choisit le bon toute seule, et le
   démarre s'il est arrêté.
-- « J'aime » et playlists maison sont ceux du compte HomeCine utilisé par l'intégration.
+- « J'aime », playlists maison et comptes de musique sont ceux du compte HomeCine utilisé par
+  l'intégration, ou ceux qu'on lui prête. Une source fermée à ce compte n'apparaît pas.
 - Tous les utilisateurs de Home Assistant y ont accès.
 - Modification des lecteurs, Bluetooth du serveur, SendSpin, commandes et administration restent dans
   FrontHome.
@@ -43,8 +44,8 @@ navigateur.
 
 État, démarrage et arrêt, sortie, égaliseur, compte et configuration de chaque lecteur.
 
-- Créer, modifier ou supprimer un lecteur reste dans FrontHome : HomeCine-Serv le réserve à un
-  administrateur connecté et le refuse au jeton de Home Assistant.
+- Créer, modifier ou supprimer un lecteur reste dans FrontHome. Le droit « lecteurs » permet
+  d'exécuter du code sur le serveur : ne pas l'accorder au jeton de Home Assistant.
 
 ### Snapcast
 
@@ -94,6 +95,9 @@ par canal ou combinés.
 ## Limites
 
 - La page ne montre que le premier serveur ajouté.
+- Spotify : « Lecture » reprend ce qui attend sur le lecteur, sinon la dernière musique du compte de
+  l'intégration. Si ce compte joue déjà ailleurs, HomeCine refuse et dit où : choisir un titre pour
+  le lancer ici.
 
 - Aléatoire et répétition : seulement pour les lecteurs dont le serveur donne l'état (FilePlayer).
 - Connexion en `http://` et `ws://` seulement (pas de TLS) : le mot de passe

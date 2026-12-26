@@ -69,7 +69,7 @@ EQ_EFFECTS = ("channel_fx", "reverb_room", "fx_bypass")
 # Liste blanche : une configuration peut porter un jeton de compte (Deezer, Tidal).
 CONFIG_KEYS = (
     "typeStream", "initial-volume", "volume", "backend", "bitrate", "quality", "device-type",
-    "path-audio", "frames_per_buffer", "enable-volume-normalisation", "repeat", "shuffle",
+    "path-audio", "frames_per_buffer", "enable-volume-normalisation", "repeat", "shuffle", "login",
 )
 CONFIG_PARTS = {
     "StreamOutFifo": ("path-audio", "rate", "bits", "channels", "config"),
@@ -196,7 +196,7 @@ def _pick(source: Any, keys: tuple[str, ...]) -> dict[str, Any]:
 @websocket_api.websocket_command({vol.Required("type"): "homecine/player_configs"})
 @_reply
 async def ws_player_configs(hass: HomeAssistant, msg: dict[str, Any]) -> list[dict[str, Any]]:
-    """Réglages des lecteurs, en lecture : HomeCine refuse de les modifier avec un jeton."""
+    """Réglages des lecteurs, en lecture : les modifier demande un droit à ne pas donner à un jeton."""
     client = _client(hass)
     rows, profiles, fifos = await asyncio.gather(
         *(client.request("GET", path) for path in ("/lecteur", "/eq", "/fifo"))
