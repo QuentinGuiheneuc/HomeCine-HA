@@ -184,7 +184,13 @@ async def serveur(monkeypatch):
     app.router.add_route("*", "/vban{reste:.*}", faux.agent)
     app.router.add_route("*", "/eq{reste:.*}", faux.eq)
     app.router.add_get("/lecteur", lambda _: web.json_response([
-        {"id": 1, "config": {"StreamOutFifo": {"path-audio": "/tmp/s"}}}, {"id": 2, "config": None}]))
+        {"id": 1, "name": "Salon", "type": "deezer", "isStarting": 1, "conf_eq": 5, "isStart": {"alive": True},
+         "token": {"userId": 7, "connected": True, "verified": True, "expiresAt": 9},
+         "config": {"arl": "secret", "typeStream": "StreamOutFifo", "eq": {"path-eq": "x"},
+                    "StreamOutFifo": {"path-audio": "/tmp/s", "channels": 8}, "vban": None}},
+        {"id": 2, "name": "Neuf", "type": "radio", "isStarting": 0, "conf_eq": None, "config": "no data"}]))
+    app.router.add_get("/fifo", lambda _: web.json_response([
+        {"id": 4, "path": "/tmp/s", "label": "Multiroom", "enabled": True, "exists": False}]))
     app.router.add_get("/library/cover/default/track", faux.pochette)
     app.router.add_route("*", "/library/{reste:.*}", faux.biblio)
     app.router.add_put("/lecteur/{id}/{action}", faux.biblio)
@@ -682,3 +688,29 @@ async def test_vban(hass, serveur, entree, hass_ws_client):
     serveur.refus = {}
     await appel("vban_delete", stream_id=4)
     assert serveur.appels == [("DELETE", "/vban", {"id": 4})]
+
+
+async def test_lecteurs(hass, serveur, entree, hass_ws_client):
+    ws = await hass_ws_client(hass)
+
+    async def appel(type_, **params):
+        await ws.send_json_auto_id({"type": f"homecine/{type_}", **params})
+        return await ws.receive_json()
+
+    salon, neuf = (await appel("player_configs"))["result"]
+    vides = {"StreamOutFifo": {}, "localStream": {}, "vban": {}, "input": {}, "output": {}}
+    # Ni `arl` ni identifiant de compte : la page n'a pas à les connaître
+    assert salon == {
+        "id": 1, "name": "Salon", "type": "deezer", "alive": True, "autostart": True, "eq": "Salon",
+        "account": {"connected": True, "verified": True, "expiresAt": 9},
+        "fifo": {"label": "Multiroom", "enabled": True, "exists": False},
+        "config": {**vides, "typeStream": "StreamOutFifo",
+                   "StreamOutFifo": {"path-audio": "/tmp/s", "channels": 8}}}
+    assert neuf == {
+        "id": 2, "name": "Neuf", "type": "radio", "alive": False, "autostart": False, "eq": None,
+        "account": None, "fifo": None, "config": vides}
+
+    serveur.appels.clear()
+    assert (await appel("player_power", player_id=3, on=True))["success"]
+    assert (await appel("player_power", player_id=3, on=False))["success"]
+    assert [a[1] for a in serveur.appels] == ["/lecteur/3/start", "/lecteur/3/stop"]

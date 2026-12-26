@@ -66,6 +66,18 @@ AGENT_ROUTES = re.compile(
     re.VERBOSE | re.ASCII,
 )
 EQ_EFFECTS = ("channel_fx", "reverb_room", "fx_bypass")
+# Liste blanche : une configuration peut porter un jeton de compte (Deezer, Tidal).
+CONFIG_KEYS = (
+    "typeStream", "initial-volume", "volume", "backend", "bitrate", "quality", "device-type",
+    "path-audio", "frames_per_buffer", "enable-volume-normalisation", "repeat", "shuffle",
+)
+CONFIG_PARTS = {
+    "StreamOutFifo": ("path-audio", "rate", "bits", "channels", "config"),
+    "localStream": ("output_device_index", "path-audio"),
+    "vban": ("dest_ip", "dest_port", "stream_name"),
+    "input": ("pcm_device", "rate", "channels", "periodsize"),
+    "output": ("layout", "rate", "master_gain_db"),
+}
 COMMANDS = ("GetQueue", "GetLike", "ToggleLike", "ClearQueue", "RemoveFromQueue", "MoveInQueue")
 
 
@@ -78,7 +90,7 @@ async def async_setup_api(hass: HomeAssistant) -> None:
     hass.http.register_view(AudioView)
     for command in (
         ws_snap, ws_snap_command, ws_snap_restore, ws_eq, ws_eq_bands, ws_eq_effects,
-        ws_devices, ws_device_command, ws_agent,
+        ws_player_configs, ws_player_power, ws_devices, ws_device_command, ws_agent,
         ws_vban, ws_vban_select, ws_vban_stop, ws_vban_save, ws_vban_delete,
     ):
         websocket_api.async_register_command(hass, command)
@@ -175,6 +187,51 @@ async def ws_players(hass: HomeAssistant, msg: dict[str, Any]) -> list[dict[str,
         }
         for player_id, player in entry.runtime_data.players.items()
     ]
+
+
+def _pick(source: Any, keys: tuple[str, ...]) -> dict[str, Any]:
+    return {key: source[key] for key in keys if key in source} if isinstance(source, dict) else {}
+
+
+@websocket_api.websocket_command({vol.Required("type"): "homecine/player_configs"})
+@_reply
+async def ws_player_configs(hass: HomeAssistant, msg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Réglages des lecteurs, en lecture : HomeCine refuse de les modifier avec un jeton."""
+    client = _client(hass)
+    rows, profiles, fifos = await asyncio.gather(
+        *(client.request("GET", path) for path in ("/lecteur", "/eq", "/fifo"))
+    )
+    names = {profile["id"]: profile["name"] for profile in profiles}
+    pipes = {fifo["path"]: _pick(fifo, ("label", "enabled", "exists")) for fifo in fifos}
+    result = []
+    for row in rows:
+        config = row["config"]
+        parts = {key: _pick(_pick(config, (key,)).get(key), keys) for key, keys in CONFIG_PARTS.items()}
+        result.append({
+            "id": row["id"],
+            "name": row["name"],
+            "type": row["type"],
+            "alive": bool((row.get("isStart") or {}).get("alive")),
+            "autostart": bool(row["isStarting"]),
+            "eq": names.get(row["conf_eq"]),
+            "account": _pick(row.get("token"), ("connected", "verified", "expiresAt")) or None,
+            "fifo": pipes.get(parts["StreamOutFifo"].get("path-audio")),
+            "config": _pick(config, CONFIG_KEYS) | parts,
+        })
+    return result
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "homecine/player_power",
+        vol.Required("player_id"): int,
+        vol.Required("on"): bool,
+    }
+)
+@_reply
+async def ws_player_power(hass: HomeAssistant, msg: dict[str, Any]) -> None:
+    action = "start" if msg["on"] else "stop"
+    await _client(hass).request("PUT", f"/lecteur/{msg['player_id']}/{action}", {})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "homecine/streams"})

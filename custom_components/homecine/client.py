@@ -436,8 +436,9 @@ class HomeCineClient:
         async with self._open("/Snap") as snap, asyncio.timeout(SNAP_TIMEOUT):
             state = await self._snap_state(snap)
         pipes = {
-            row["id"]: ((row.get("config") or {}).get("StreamOutFifo") or {}).get("path-audio")
+            row["id"]: (row["config"].get("StreamOutFifo") or {}).get("path-audio")
             for row in await self.request("GET", "/lecteur")
+            if isinstance(row["config"], dict)  # « no data » : jamais configuré
         }
         return state, pipes
 

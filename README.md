@@ -36,8 +36,15 @@ navigateur.
   démarre s'il est arrêté.
 - « J'aime » et playlists maison sont ceux du compte HomeCine utilisé par l'intégration.
 - Tous les utilisateurs de Home Assistant y ont accès.
-- Réglage des lecteurs, Bluetooth du serveur, SendSpin, commandes et administration restent dans
+- Modification des lecteurs, Bluetooth du serveur, SendSpin, commandes et administration restent dans
   FrontHome.
+
+### Lecteurs
+
+État, démarrage et arrêt, sortie, égaliseur, compte et configuration de chaque lecteur.
+
+- Créer, modifier ou supprimer un lecteur reste dans FrontHome : HomeCine-Serv le réserve à un
+  administrateur connecté et le refuse au jeton de Home Assistant.
 
 ### Snapcast
 

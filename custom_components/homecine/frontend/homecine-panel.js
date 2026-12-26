@@ -14,6 +14,7 @@ const NAV = [
   ["playlists", "Playlists", "mdi:playlist-music"],
   ["categories", "Dossiers et genres", "mdi:folder-music"],
   ["liked", "J'aime", "mdi:heart"],
+  ["lecteurs", "Lecteurs", "mdi:music-box-multiple"],
   ["snapcast", "Snapcast", "mdi:speaker-wireless"],
   ["appareils", "Appareils", "mdi:speaker-multiple"],
   ["vban", "VBAN", "mdi:lan-connect"],
@@ -21,7 +22,7 @@ const NAV = [
   ["visuals", "Visuels", "mdi:waveform"],
 ];
 /** Rubriques dans leur propre fichier (`<nom>.js`), chargé à l'ouverture. */
-const MODULES = ["snapcast", "appareils", "vban", "eq", "visuals"];
+const MODULES = ["lecteurs", "snapcast", "appareils", "vban", "eq", "visuals"];
 const TITLES = Object.fromEntries(NAV);
 const SOURCES = {
   fileplayer: ["Fichiers", "mdi:folder-music"],
@@ -31,7 +32,7 @@ const SOURCES = {
   soundcloud: ["SoundCloud", "mdi:soundcloud"],
   tidal: ["Tidal", "mdi:waves"],
   playlist: ["Maison", "mdi:playlist-music"],
-  localInput: ["Entrée ligne", "mdi:audio-input-rca"],
+  controlinput: ["Entrée ligne", "mdi:audio-input-rca"],
   radio: ["Radio", "mdi:radio"],
 };
 const ICONS = {
@@ -413,6 +414,7 @@ class HomeCinePanel extends HTMLElement {
       }
     }
     if (!this._picker.hidden) this._renderPicker();
+    this._module?.etats?.();
     if (this._stack.at(-1).view === "home") this._renderPlaying();
     this._tick();
   }
@@ -676,7 +678,9 @@ class HomeCinePanel extends HTMLElement {
     this._load(() => import(`./${name}.js${new URL(import.meta.url).search}`), box, ({ monter }) => {
       if (!box.isConnected) return; // page quittée pendant le chargement
       this._module = monter({
-        box, h, icon, iconButton, liste, routage,
+        box, h, icon, iconButton, liste, routage, sourceOf,
+        etatDe: (id) => this._state(this._players.find((p) => p.id === id))?.state,
+        arretVoulu: () => { this._demande = null; },
         curseur: (...args) => this._curseur(...args),
         // Redessiner pendant un geste le casserait.
         occupe: () => ["SELECT", "INPUT"].includes(this.shadowRoot.activeElement?.tagName)
