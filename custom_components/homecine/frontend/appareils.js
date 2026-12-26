@@ -343,8 +343,7 @@ export function monter({ box, h, icon, iconButton, liste, routage, curseur, occu
       return;
     }
     clearTimeout(veille);
-    // Le serveur ne garde qu'une page « Appareils » par machine : FrontHome a pu prendre la place.
-    veille = setTimeout(() => prevenir("Plus de nouvelles des appareils : FrontHome est peut-être ouvert sur la machine de Home Assistant."), SILENCE);
+    veille = setTimeout(() => prevenir("Plus de nouvelles des appareils : HomeCine-Serv n'envoie plus rien."), SILENCE);
     if (msg.audio) {
       if (JSON.stringify(sons[msg.ip]) === JSON.stringify(msg.audio)) return;
       sons[msg.ip] = msg.audio;

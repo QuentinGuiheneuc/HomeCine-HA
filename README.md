@@ -65,8 +65,6 @@ Volumes, coupures et canaux de chaque appareil en ligne. Sa fiche donne : infos,
 source, récepteur VBAN, sortie et carte son, Bluetooth, écran, batterie et clients Snapcast.
 
 - Ajouter un appareil et régler ALSA (bus, zones, PCM) restent dans FrontHome.
-- HomeCine-Serv ne suit qu'une page « Appareils » par machine. Si FrontHome est ouvert dans un
-  navigateur sur la machine de Home Assistant, la dernière ouverte prend la main.
 
 ### VBAN
 
@@ -80,6 +78,7 @@ Diffusion vers les haut-parleurs choisis, et configurations : son reçu, haut-pa
 Bandes et effets par canal, et salle de réverbération, pour chaque profil existant.
 
 - Les bandes partent avec « Enregistrer ». Les effets s'appliquent tout de suite.
+- Les bandes « plage gain » et « passe-bande » se règlent ici, mais s'ajoutent dans FrontHome.
 - Créer un profil, les presets et les layouts restent dans FrontHome.
 
 ### Visuels
@@ -105,4 +104,5 @@ par canal ou combinés.
 ```bash
 docker run --rm -v "$PWD:/w" -w /w --entrypoint sh ghcr.io/home-assistant/home-assistant:stable \
   -c "pip install -q pytest-homeassistant-custom-component && python -m pytest -p no:cacheprovider"
+node --test tests/eq.test.mjs
 ```

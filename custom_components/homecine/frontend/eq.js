@@ -6,9 +6,11 @@
 const TYPES = { // code du serveur → [nom, filtre du navigateur]
   0: ["Cloche", "peaking"], 5: ["Plateau grave", "lowshelf"], 6: ["Plateau aigu", "highshelf"],
   4: ["Passe-haut", "highpass"], 3: ["Passe-bas", "lowpass"],
+  7: ["Plage gain"], 2: ["Passe-bande"], // sans filtre équivalent : voir gainPlage
 };
 const AJOUTS = { 0: [1000, 0], 5: [80, 1.5], 6: [10000, 1], 4: [80, 0], 3: [12000, 0] }; // Hz, dB
-const SANS_GAIN = ["3", "4"];
+const SANS_GAIN = ["2", "3", "4"];
+const estPlage = (b) => ["2", "7"].includes(b["@EQtype"]); // de @freq (0 possible) à @freq2, sans Q
 const NOMBRES = [ // clé, nom, min, max, pas, unité
   ["gain_db", "Gain", -60, 12, 0.5, " dB"], ["delay_ms", "Délai", 0, 100, 0.1, " ms"],
   ["decorrelation", "Décorrélation", 0, 1, 0.05, ""], ["reverb", "Réverb", 0, 1, 0.05, ""],
@@ -24,6 +26,21 @@ const DB = 24; // hauteur de la courbe
 
 const arrondi = (v, pas) => Number(v).toFixed(pas < 0.1 ? 2 : pas < 1 ? 1 : 0).replace(".", ",");
 const hz = (f) => (f >= 1000 ? `${arrondi(f / 1000, 0.01)} kHz` : `${Math.round(f)} Hz`);
+
+/** Réponse d'une plage à la fréquence `f` : formule de HomeCine-Serv (docs/eq-templates.md). */
+export function gainPlage(b, f, rate) {
+  const [de, a] = [Number(b["@freq"]), Number(b["@freq2"])];
+  const passe = b["@EQtype"] === "2";
+  const g = 10 ** ((Number(b["@dblevel"]) || 0) / 20);
+  if (!(de < a)) return 1; // sans effet, comme sur le serveur
+  if (de < 5 && a >= F_MAX) return passe ? 1 : g;
+  const [t1, t2, t] = [de, a, f].map((v) => Math.tan((Math.PI * v) / rate));
+  let o = Math.abs(t * t - t1 * t2) / (t * (t2 - t1));
+  if (de < 5) o = t / t2;
+  else if (a >= F_MAX) o = t1 / t;
+  const o8 = Math.min(o ** 8, 1e30); // l'infini donnerait NaN
+  return Math.sqrt(passe ? 1 / (1 + o8) : (o8 + g) / (o8 + 1 / g));
+}
 
 /** Bandes non enregistrées, gardées si on change de rubrique : profil → canal → bandes. */
 const brouillons = {};
@@ -87,7 +104,12 @@ export function monter({ box, h, icon, iconButton, slider, toast, ws }) {
     const phase = new Float32Array(400);
     const audio = new OfflineAudioContext(1, 1, profil.rate);
     for (const b of bandes()) {
-      if (b["@EQon"] !== "1" || !(Number(b["@freq"]) > 0)) continue;
+      if (b["@EQon"] !== "1") continue;
+      if (estPlage(b)) {
+        for (let i = 0; i < 400; i++) total[i] *= gainPlage(b, freqs[i], profil.rate);
+        continue;
+      }
+      if (!(Number(b["@freq"]) > 0)) continue;
       const filtre = audio.createBiquadFilter();
       filtre.type = (TYPES[b["@EQtype"]] || TYPES[0])[1];
       filtre.frequency.value = Math.min(haut, Number(b["@freq"]));
@@ -126,9 +148,17 @@ export function monter({ box, h, icon, iconButton, slider, toast, ws }) {
     const change = (cle, v) => modifier((l) => { l[i][cle] = String(v); });
     const type = h("select", { class: "champ", "aria-label": `Type de la bande ${i + 1}`,
       onchange: () => { change("@EQtype", type.value); dessiner(); } },
-    Object.entries(TYPES).map(([code, [nom]]) => h("option", { value: code }, nom)));
+    // Une plage ne devient pas un autre type : sa fréquence de fin n'y aurait pas de sens.
+    Object.entries(TYPES).filter(([code]) => estPlage({ "@EQtype": code }) === estPlage(b))
+      .map(([code, [nom]]) => h("option", { value: code }, nom)));
     type.value = b["@EQtype"] in TYPES ? b["@EQtype"] : "0";
     const actif = b["@EQon"] === "1";
+    // échelle logarithmique : autant de course pour les graves que pour les aigus
+    const frequence = (nom, cle, f, min = 0) => {
+      const lire = (v) => (v === -1 ? 0 : F_MIN * 10 ** (v / 1000)); // -1 : le cran « 0 Hz » d'une plage
+      return reglage(nom, f > 0 ? 1000 * Math.log10(f / F_MIN) : -1, {
+        min, max: 3000, step: 1, texte: (v) => hz(lire(v)), pendant: (v) => change(cle, Math.round(lire(v))) });
+    };
     return h("div", { class: `carte${actif ? "" : " coupe"}` },
       h("div", { class: "carte-tete" }, h("h3", {}, `Bande ${i + 1}`), type,
         iconButton("mdi:power", `Bande ${i + 1}`, () => { change("@EQon", actif ? "0" : "1"); dessiner(); },
@@ -137,13 +167,12 @@ export function monter({ box, h, icon, iconButton, slider, toast, ws }) {
           modifier((l) => l.filter((_, j) => j !== i));
           dessiner();
         })),
-      // échelle logarithmique : autant de course pour les graves que pour les aigus
-      reglage("Fréquence", 1000 * Math.log10(Math.max(F_MIN, Number(b["@freq"]) || 1000) / F_MIN), {
-        min: 0, max: 3000, step: 1, texte: (v) => hz(F_MIN * 10 ** (v / 1000)),
-        pendant: (v) => change("@freq", Math.round(F_MIN * 10 ** (v / 1000))) }),
+      estPlage(b)
+        ? [frequence("De", "@freq", Number(b["@freq"]), -1), frequence("À", "@freq2", Number(b["@freq2"]))]
+        : frequence("Fréquence", "@freq", Math.max(F_MIN, Number(b["@freq"]) || 1000)),
       !SANS_GAIN.includes(b["@EQtype"]) && reglage("Gain", Number(b["@dblevel"]) || 0, {
         min: -36, max: 18, step: 0.1, texte: (v) => `${arrondi(v, 0.1)} dB`, pendant: (v) => change("@dblevel", v) }),
-      reglage("Largeur (Q)", Number(b["@Q"]) || 0.707, {
+      !estPlage(b) && reglage("Largeur (Q)", Number(b["@Q"]) || 0.707, {
         min: 0.1, max: Math.max(20, Number(b["@Q"]) || 0), step: 0.01, texte: (v) => arrondi(v, 0.01),
         pendant: (v) => change("@Q", v) }));
   }
@@ -161,6 +190,13 @@ export function monter({ box, h, icon, iconButton, slider, toast, ws }) {
   async function enregistrer() {
     const p = profil;
     const envoyees = brouillons[p.id];
+    // Le serveur l'accepterait, mais elle ne ferait rien.
+    const vides = Object.keys(envoyees).filter((c) =>
+      envoyees[c].some((b) => estPlage(b) && !(Number(b["@freq"]) < Number(b["@freq2"]))));
+    if (vides.length) {
+      toast(`Plage invalide sur ${vides.join(", ")} : « De » doit être plus bas que « À »`, true);
+      return;
+    }
     try {
       await ws("eq_bands", { profile_id: p.id, bands: envoyees });
     } catch (err) {
