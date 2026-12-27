@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 import json
 import logging
 import struct
@@ -143,7 +143,7 @@ class HomeCineApi:
 
 
 class HomeCineClient:
-    """Une connexion, et l'état de tous les lecteurs."""
+    """L'état de tous les lecteurs et des services du serveur."""
 
     def __init__(
         self, session: aiohttp.ClientSession, host: str, port: int, ws_port: int, token: str
@@ -157,6 +157,7 @@ class HomeCineClient:
         self._listeners: list[Callable[[], None]] = []
         self._state_requested = False
         self.players: dict[int, dict[str, Any]] = {}
+        self.services: dict[str, dict[str, Any]] = {}
         self._positions: dict[int, float | None] = {}
         # Files d'attente et « j'aime » : pour la page HomeCine, pas pour les entités.
         self._message_listeners: list[Callable[[dict[str, Any]], None]] = []
@@ -232,6 +233,8 @@ class HomeCineClient:
 
     async def run(self) -> None:
         """Écoute et se reconnecte, jusqu'à annulation ou refus du jeton."""
+        # Tenu ouvert sans page affichée : l'état des services arrive par le canal des appareils.
+        services = asyncio.create_task(self.watch_devices(lambda _: None))
         try:
             while True:
                 if self._ws is not None:
@@ -250,6 +253,8 @@ class HomeCineClient:
                 except HomeCineError as err:
                     _LOGGER.debug("Reconnexion à HomeCine : %s", err)
         finally:
+            services.cancel()
+            await asyncio.gather(services, return_exceptions=True)
             await self.close()
 
     async def _listen(self, ws: aiohttp.ClientWebSocketResponse) -> None:
@@ -324,14 +329,15 @@ class HomeCineClient:
     async def watch_devices(self, show: Callable[[dict[str, Any]], None]) -> None:
         """Transmet l'état des appareils jusqu'à annulation.
 
-        Une seule connexion pour toutes les pages : le serveur n'en garde qu'une par adresse IP.
+        Une seule connexion pour toutes les pages et l'état des services.
         """
         self._device_watchers.append(show)
-        if self._devices_task is None:
-            self._devices_task = asyncio.create_task(self._run_devices())
-        elif self._devices is not None:
-            await self.command_device("Get.audio")
         try:
+            if self._devices_task is None:
+                self._devices_task = asyncio.create_task(self._run_devices())
+            elif self._devices is not None:
+                with suppress(HomeCineError):  # coupure à l'instant : `_run_devices` la signale
+                    await self._ask_devices()
             await asyncio.Future()
         finally:
             self._device_watchers.remove(show)
@@ -339,6 +345,14 @@ class HomeCineClient:
                 task, self._devices_task = self._devices_task, None
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+
+    async def _ask_devices(self) -> None:
+        await self.command_device("Get.Device")
+        await self.command_device("Get.audio")
+
+    def _set_services(self, rows: list[dict[str, Any]]) -> None:
+        self.services = {row["name"]: row for row in rows if row["available"]}
+        self._notify()
 
     async def _run_devices(self) -> None:
         def tell(event: dict[str, Any]) -> None:
@@ -350,12 +364,18 @@ class HomeCineClient:
                 async with self._open("/controlOfDevice") as ws:
                     self._devices = ws
                     try:
-                        await self.command_device("Get.Device")
-                        await self.command_device("Get.audio")
+                        await self._ask_devices()
                         while True:
-                            if event := self._device_event(await ws.receive_json()):
-                                tell(event)
+                            msg = await ws.receive_json()
+                            try:
+                                if isinstance(msg, dict) and msg.get("method") == "RES.Services":
+                                    self._set_services(msg["msg"])
+                                elif event := self._device_event(msg):
+                                    tell(event)
+                            except (AttributeError, KeyError, TypeError):
+                                _LOGGER.warning("Message inattendu sur le canal des appareils")
                     finally:
+                        self._set_services([])
                         if self._devices is ws:
                             self._devices = None
             except HomeCineError as err:

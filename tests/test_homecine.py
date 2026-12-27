@@ -41,7 +41,11 @@ class FauxServeur:
                 "config": {"rate": 48000, "order": ["FL", "FR"]}, "configLayouts": config, "layouts": {},
                 "eqListe": {"FL": [{"@freq": "80"}], "FR": [{"@freq": "90"}]}}},
             {"id": 6, "name": "Cassé", "config": config, "eq": None, "error": "layout inconnu"}]
-        self.pages = 0
+        self.pages, self.hp = 0, []
+        self.services = [
+            {"name": n, "label": l, "enabled": True, "running": r, "available": a} for n, l, r, a in (
+                ("snapcast", "Snapcast", True, True), ("vban", "VBAN", False, True),
+                ("futur", "Futur", False, False))]
         self.audio, self.trames, self.ordres = None, [], []
         self.etat_snap = {
             "id": "Server.GetStatusLocal", "client": [],
@@ -134,12 +138,14 @@ class FauxServeur:
         return ws
 
     async def appareils(self, request):
-        """Le vrai serveur n'envoie qu'à la dernière connexion d'une même adresse."""
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         self.pages += 1
+        self.canal = ws
+        if self.services:   # rien tant que le serveur démarre
+            await ws.send_json({"method": "RES.Services", "msg": self.services})
         async for msg in ws:
-            self.ordres.append(msg.json())
+            self.hp.append(msg.json())
             methode = msg.json()["method"]
             if methode == "Get.Device":
                 await ws.send_json({"method": "RES.Device", "msg": [
@@ -646,8 +652,48 @@ async def test_egaliseur(hass, serveur, entree, hass_ws_client):
         assert len(serveur.appels) == 1
 
 
+async def test_services(hass, serveur, entree):
+    def service(nom):
+        return hass.states.get(f"binary_sensor.homecine_{nom}")
+
+    async def annoncer(**en_marche):
+        await serveur.canal.send_json({"method": "RES.Services", "msg": [
+            {**s, "running": en_marche.get(s["name"], s["running"])} for s in serveur.services]})
+
+    await attendre(hass, lambda: service("snapcast"))
+    assert (service("snapcast").state, service("vban").state) == ("on", "off")
+    assert service("snapcast").attributes["device_class"] == "running"
+    assert service("futur") is None   # pas encore géré par le serveur
+
+    # Un message inattendu ne fige pas les capteurs
+    await serveur.canal.send_json({"method": "RES.Services", "msg": None})
+    await serveur.canal.send_json({"from": "192.0.2.5", "msg": {"State": ["?"]}})
+    await annoncer(snapcast=False)
+    await attendre(hass, lambda: service("snapcast").state == "off")
+
+    # Redémarrage du serveur : indisponible, jamais « arrêté », jusqu'à la prochaine annonce
+    await annoncer(snapcast=True)
+    await attendre(hass, lambda: service("snapcast").state == "on")
+    vus = []
+    hass.bus.async_listen("state_changed", lambda e: vus.append(
+        (e.data["entity_id"].split("_")[-1], e.data["new_state"].state)))
+    liste, serveur.services = serveur.services, []
+    ancien = serveur.canal
+    await ancien.close()
+    await attendre(hass, lambda: serveur.canal is not ancien)
+    assert service("snapcast").state == "unavailable"
+    serveur.services = liste
+    await annoncer()
+    await attendre(hass, lambda: service("snapcast").state == "on")
+    assert [etat for nom, etat in vus if nom == "snapcast"] == ["unavailable", "on"]
+
+    await hass.config_entries.async_unload(entree.entry_id)
+    await attendre(hass, lambda: serveur.pages == 0)
+
+
 async def test_appareils(hass, serveur, entree, hass_ws_client):
     un, deux = await hass_ws_client(hass), await hass_ws_client(hass)
+    await attendre(hass, lambda: len(serveur.hp) == 2)   # canal déjà ouvert pour les services
 
     async def envoyer(ws, type_, **params):
         await ws.send_json_auto_id({"type": f"homecine/{type_}", **params})
@@ -662,32 +708,34 @@ async def test_appareils(hass, serveur, entree, hass_ws_client):
 
     await envoyer(un, "devices")
     premier = (await un.receive_json())["id"]
-    liste, son = await evenements(un, 2)
-    assert liste == {"devices": [{"id": 1, "name": "Box", "ip": "192.0.2.5", "port": "3008",
-                                  "description": "", "type": "2.0", "online": True}]}
-    assert son == {"ip": "192.0.2.5", "audio": {"pcm": "hw"}}
+    liste = {"devices": [{"id": 1, "name": "Box", "ip": "192.0.2.5", "port": "3008",
+                          "description": "", "type": "2.0", "online": True}]}
+    son = {"ip": "192.0.2.5", "audio": {"pcm": "hw"}}
+    assert await evenements(un, 2) == [liste, son]   # ni services, ni attente du prochain envoi
 
     # Deux pages, une seule connexion ; fermer l'une ne coupe pas l'autre
     await envoyer(deux, "devices")
     second = (await deux.receive_json())["id"]
-    await evenements(deux, 1)
+    assert await evenements(deux, 2) == [liste, son]
     assert serveur.pages == 1
     await un.send_json_auto_id({"type": "unsubscribe_events", "subscription": premier})
     await envoyer(deux, "device_command", ip="192.0.2.5", method="Set.output.volume", percent=30)
     await evenements(deux, 1)
-    assert serveur.ordres[-1] == {"method": "Set.output.volume", "percent": 30, "targetIp": "192.0.2.5"}
+    assert serveur.hp[-1] == {"method": "Set.output.volume", "percent": 30, "targetIp": "192.0.2.5"}
     await envoyer(deux, "device_command", ip="192.0.2.5", method="Toggle.output.mute")
     assert await evenements(deux, 1) == [{"refusal": "Device 192.0.2.5 not available"}]
 
     # Un volume sans adresse partirait vers tous les appareils
-    avant = len(serveur.ordres)
+    avant = len(serveur.hp)
     await envoyer(deux, "device_command", method="Set.output.volume", percent=100)
     while (msg := await deux.receive_json())["type"] != "result" or msg["success"]:
         pass
-    assert len(serveur.ordres) == avant
+    assert len(serveur.hp) == avant
 
+    # Sans page, le canal reste ouvert pour les services
     await deux.send_json_auto_id({"type": "unsubscribe_events", "subscription": second})
-    await attendre(hass, lambda: serveur.pages == 0)
+    assert (await deux.receive_json())["success"]
+    assert serveur.pages == 1
 
 
 async def test_agent(hass, serveur, entree, hass_ws_client):

@@ -1,7 +1,8 @@
 # HomeCine pour Home Assistant
 
 Intégration qui ajoute un `media_player` par lecteur de **HomeCine-Serv** : lecture, pause,
-suivant/précédent, position, volume, titre, artiste et pochette, en temps réel.
+suivant/précédent, position, volume, titre, artiste et pochette, en temps réel. Et un capteur
+marche/arrêt par service du serveur.
 
 ## Installation
 
@@ -24,6 +25,17 @@ Puis, au choix :
 
 Il faut un HomeCine-Serv avec les jetons longue durée (`/user/tokens`). Quand le jeton expire ou est
 révoqué, Home Assistant redemande un accès, avec le même choix.
+
+## Services du serveur
+
+Un `binary_sensor` par service (Snapcast, VBAN, Bluetooth, DLNA, Sendspin), par exemple
+`binary_sensor.homecine_snapcast` : « on » en marche, « off » arrêté. Il suit le serveur en 5 à 10 s.
+
+- Pour une alerte, déclencher sur **de : `on`, vers : `off`**. Un service désactivé exprès dans
+  HomeCine passe aussi à « off ».
+- VBAN est « off » dès qu'aucun flux n'est lancé. Bluetooth « on » dit seulement que le serveur l'a démarré.
+- Serveur arrêté ou en train de démarrer : les capteurs sont indisponibles, pas « off ».
+- Il faut un HomeCine-Serv qui annonce ses services (`RES.Services`, 27/12/2026) ; sinon, aucun capteur.
 
 ## Page HomeCine
 

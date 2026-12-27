@@ -15,6 +15,7 @@ from homeassistant.helpers.aiohttp_client import (
     async_create_clientsession,
     async_get_clientsession,
 )
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.typing import ConfigType
 
 from .client import HomeCineApi, HomeCineAuthError, HomeCineClient, HomeCineError
@@ -24,9 +25,19 @@ from .panel import async_hide_panel, async_setup_api, async_show_panel
 _LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PLATFORMS = [Platform.MEDIA_PLAYER]
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.MEDIA_PLAYER]
 
 type HomeCineConfigEntry = ConfigEntry[HomeCineClient]
+
+
+def device_info(entry_id: str) -> DeviceInfo:
+    """Le serveur, auquel sont rattachées toutes les entités."""
+    return DeviceInfo(
+        identifiers={(DOMAIN, entry_id)},
+        name="HomeCine",
+        manufacturer="HomeCine",
+        entry_type=DeviceEntryType.SERVICE,
+    )
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:

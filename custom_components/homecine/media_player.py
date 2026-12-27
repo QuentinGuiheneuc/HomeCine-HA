@@ -15,13 +15,11 @@ from homeassistant.components.media_player import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from . import HomeCineConfigEntry
+from . import HomeCineConfigEntry, device_info
 from .client import HomeCineClient, HomeCineError, is_progressing
-from .const import DOMAIN
 
 # Les autres types (entrée ligne, radio…) n'ont ni piste ni transport côté serveur.
 TRANSPORT_TYPES = {"spotify", "fileplayer", "deezer", "youtube"}
@@ -74,12 +72,7 @@ class HomeCinePlayer(MediaPlayerEntity):
         self._player = client.players[player_id]
         self._attr_name = self._player["name"]
         self._attr_unique_id = f"{entry_id}_{player_id}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry_id)},
-            name="HomeCine",
-            manufacturer="HomeCine",
-            entry_type=DeviceEntryType.SERVICE,
-        )
+        self._attr_device_info = device_info(entry_id)
 
     async def async_added_to_hass(self) -> None:
         self.async_on_remove(self._client.add_listener(self._updated))
