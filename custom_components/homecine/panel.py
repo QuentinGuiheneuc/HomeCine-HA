@@ -79,7 +79,9 @@ CONFIG_PARTS = {
     "output": ("layout", "rate", "master_gain_db"),
 }
 QUEUE_COMMANDS = ("ClearQueue", "RemoveFromQueue", "MoveInQueue")
-COMMANDS = ("GetQueue", "GetLike", "ToggleLike", *QUEUE_COMMANDS)
+# Refusées ici si le lecteur est arrêté.
+CONTROL_COMMANDS = (*QUEUE_COMMANDS, "SetShuffle")
+COMMANDS = ("GetQueue", "GetLike", "ToggleLike", *CONTROL_COMMANDS)
 
 
 async def async_setup_api(hass: HomeAssistant) -> None:
@@ -320,13 +322,16 @@ async def ws_playback_problem(hass: HomeAssistant, msg: dict[str, Any]) -> str |
         vol.Required("type"): "homecine/command",
         vol.Required("player_id"): int,
         vol.Required("command"): vol.In(COMMANDS),
-        vol.Optional("params", default={}): {vol.In(("index", "from", "to")): int},
+        vol.Optional("params", default={}): {
+            vol.In(("index", "from", "to")): int,
+            vol.Optional("value"): "smart",
+        },
     }
 )
 @_reply
 async def ws_command(hass: HomeAssistant, msg: dict[str, Any]) -> None:
     client, command = _client(hass), msg["command"]
-    if command in QUEUE_COMMANDS:
+    if command in CONTROL_COMMANDS:
         await client.control(msg["player_id"], command, **msg["params"])
     else:
         await client.send(f"Lecteur.{command}", id=msg["player_id"], **msg["params"])

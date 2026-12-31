@@ -327,6 +327,39 @@ async def test_commandes(hass, serveur, entree):
             ("SetShuffle", {"value": True}), ("SetRepeat", {"value": "track"}))]
 
 
+async def test_aleatoire_intelligent(hass, serveur, entree, hass_ws_client):
+    ws = await hass_ws_client(hass)
+
+    async def annoncer(**champs):
+        await serveur.sockets[-1].send_json(
+            {"method": "Lecteur.Update", "id": 2, "data": {**FICHIERS, **champs}})
+
+    async def commander(valeur):
+        await ws.send_json_auto_id({
+            "type": "homecine/command", "player_id": 2, "command": "SetShuffle",
+            "params": {"value": valeur}})
+        return (await ws.receive_json())["success"]
+
+    def attributs():
+        return etat(hass, "fichiers").attributes
+
+    assert "smart_shuffle" not in attributs()   # ce lecteur n'a pas le mode
+    await annoncer(shuffle=True, smart_shuffle=False)
+    await attendre(hass, lambda: attributs().get("smart_shuffle") is False)
+    assert await commander("smart")
+    assert not await commander("autre")
+    await attendre(hass, lambda: serveur.recus)
+    assert serveur.recus == [{"method": "Lecteur.SetShuffle", "id": 2, "value": "smart"}]
+    assert attributs()["smart_shuffle"] is False   # suit l'état reçu, pas la commande
+    await annoncer(shuffle=True, smart_shuffle=True)
+    await attendre(hass, lambda: attributs().get("smart_shuffle") is True)
+    assert attributs()["shuffle"] is True
+
+    await annoncer(alive=False)
+    await attendre(hass, lambda: "smart_shuffle" not in attributs())
+    assert not await commander("smart")
+
+
 async def test_lecture(hass, serveur, entree, hass_ws_client):
     async def lire():
         serveur.appels.clear()

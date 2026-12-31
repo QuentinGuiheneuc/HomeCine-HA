@@ -295,8 +295,11 @@ class HomeCinePanel extends HTMLElement {
     b.title = h("div", { class: "line title" });
     b.artist = h("div", { class: "line sub" });
     b.like = iconButton("mdi:heart-outline", "J'aime", () => this._command("ToggleLike"));
+    // Éteint → aléatoire → intelligent (si le lecteur sait le faire) → éteint, comme FrontHome.
     b.shuffle = iconButton("mdi:shuffle", "Aléatoire", () =>
-      this._service("shuffle_set", { shuffle: !this._attr("shuffle") }));
+      this._attr("shuffle") && this._attr("smart_shuffle") === false
+        ? this._command("SetShuffle", { value: "smart" })
+        : this._service("shuffle_set", { shuffle: !this._attr("shuffle") }));
     b.prev = iconButton("mdi:skip-previous", "Précédent", () => this._service("media_previous_track"));
     b.play = iconButton("mdi:play", "Lecture", () => this._togglePlay(), { class: "icon main" });
     b.next = iconButton("mdi:skip-next", "Suivant", () => this._service("media_next_track"));
@@ -402,6 +405,9 @@ class HomeCinePanel extends HTMLElement {
     b.shuffle.hidden = !has(F.SHUFFLE);
     b.repeat.hidden = !has(F.REPEAT);
     b.shuffle.setAttribute("aria-pressed", String(Boolean(a.shuffle)));
+    b.shuffle.replaceChildren(icon(a.smart_shuffle ? "mdi:creation" : "mdi:shuffle"));
+    b.shuffle.title = a.smart_shuffle ? "Aléatoire intelligent" : "Aléatoire";
+    b.shuffle.setAttribute("aria-label", b.shuffle.title);
     b.repeat.setAttribute("aria-pressed", String(Boolean(a.repeat && a.repeat !== "off")));
     b.volumeBox.hidden = !has(F.VOLUME);
     b.volume._set(Math.round((a.volume_level || 0) * 100));

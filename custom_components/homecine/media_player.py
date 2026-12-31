@@ -94,7 +94,7 @@ class HomeCinePlayer(MediaPlayerEntity):
             features |= TRANSPORT
         if self.volume_level is not None and self._player.get("supports_volume") is not False:
             features |= Feature.VOLUME_SET | Feature.VOLUME_STEP
-        # Spotify accepte ces commandes, mais le serveur n'en donne pas l'état.
+        # Absent d'un lecteur arrêté et de l'entrée audio.
         if self._player.get("repeat") is not None:
             features |= Feature.REPEAT_SET | Feature.SHUFFLE_SET
         return features
@@ -117,6 +117,12 @@ class HomeCinePlayer(MediaPlayerEntity):
     @property
     def shuffle(self) -> bool | None:
         return self._player.get("shuffle")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        # L'aléatoire de Home Assistant n'a que deux états. Absent : ce lecteur n'a pas le mode intelligent.
+        smart = self._player.get("smart_shuffle")
+        return None if smart is None else {"smart_shuffle": smart}
 
     @property
     def repeat(self) -> RepeatMode | None:
