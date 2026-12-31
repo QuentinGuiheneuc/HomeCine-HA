@@ -20,8 +20,11 @@ Puis, au choix :
 
 - **E-mail et mot de passe** : Home Assistant crée un jeton d'un an pour ce compte et ne garde pas
   le mot de passe. Supprimer l'intégration révoque le jeton. Un compte HomeCine dédié est conseillé.
-- **Jeton déjà créé** : un jeton obtenu avec `POST /user/tokens`. Il n'est pas révoqué quand
-  l'intégration est supprimée.
+- **Jeton déjà créé** : dans FrontHome, avec un compte administrateur, **Settings → Members →
+  Add user** (ou **Edit** sur un compte existant), puis le bouton **Home Assistant**. Le jeton, valable
+  un an, n'est montré qu'une fois. Aucun droit n'est à cocher. Un compte neuf n'a ni Spotify ni Deezer
+  tant qu'on ne lui prête pas un compte de musique. Supprimer l'intégration ne révoque pas ce jeton :
+  utiliser **Révoquer** dans la même page, qui coupe aussi les autres sessions du compte.
 
 Il faut un HomeCine-Serv avec les jetons longue durée (`/user/tokens`). Quand le jeton expire ou est
 révoqué, Home Assistant redemande un accès, avec le même choix.
