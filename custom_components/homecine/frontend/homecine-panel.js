@@ -67,6 +67,10 @@ function h(tag, props = {}, ...children) {
 const icon = (name) => h("ha-icon", { icon: name, "aria-hidden": "true" });
 const iconButton = (name, label, onclick, props = {}) =>
   h("button", { class: "icon", "aria-label": label, title: label, onclick, ...props }, icon(name));
+const peindreCoeur = (bouton, aime) => {
+  bouton.setAttribute("aria-pressed", String(Boolean(aime)));
+  bouton.replaceChildren(icon(aime ? "mdi:heart" : "mdi:heart-outline"));
+};
 /** Ligne sous un titre, avec l'étiquette de ceux que l'aléatoire intelligent a glissés. */
 const sousTitre = (suggested, text) => [
   suggested && h("span", { class: "suggestion", title: "Titre glissé par l'aléatoire intelligent" },
@@ -191,6 +195,8 @@ class HomeCinePanel extends HTMLElement {
     } else if (msg.method === "Lecteur.Like") {
       this._likes[msg.id] = msg.like;
       if (msg.id === this._selected?.id) this._renderLike();
+      const source = this._players.find((p) => p.id === msg.id)?.type;
+      this._marquerCoeurs(`${source}:${msg.sourceId}`, msg.like);
     }
   }
 
@@ -453,8 +459,7 @@ class HomeCinePanel extends HTMLElement {
     const liked = this._likes[this._selected?.id];
     const b = this._bar.like;
     b.hidden = liked === undefined;
-    b.setAttribute("aria-pressed", String(Boolean(liked)));
-    b.replaceChildren(icon(liked ? "mdi:heart" : "mdi:heart-outline"));
+    peindreCoeur(b, liked);
   }
 
   // ── Volets ───────────────────────────────────────────────────────────────
@@ -768,9 +773,35 @@ class HomeCinePanel extends HTMLElement {
         () => this._play(type, item), { class: "icon main float" }));
   }
 
+  /** Le même titre peut être affiché plusieurs fois. */
+  _marquerCoeurs(titre, aime) {
+    for (const bouton of this._main.querySelectorAll("[data-titre]")) {
+      if (bouton.dataset.titre === titre) peindreCoeur(bouton, aime);
+    }
+  }
+
+  _coeur(track) {
+    const titre = `${track.source}:${track.sourceId}`;
+    const bouton = iconButton("mdi:heart-outline", "J'aime", async () => {
+      const like = bouton.getAttribute("aria-pressed") !== "true";
+      bouton.disabled = true;
+      try {
+        await this._ws("like", { track, like });
+        this._marquerCoeurs(titre, like);
+        if (this._attr("media_title")) this._command("GetLike"); // c'est peut-être le titre en cours
+      } catch (err) {
+        this._toast(err.message, true);
+      }
+      bouton.disabled = false;
+    }, { "data-titre": titre });
+    peindreCoeur(bouton, track.like);
+    return bouton;
+  }
+
   _trackRow(track) {
     const unplayable = track.playable === false;
     return this._row(track, [
+      track.sourceId != null && this._coeur(track),
       iconButton("mdi:playlist-plus", "Ajouter à la file", () => this._play("track", track, true),
         { disabled: unplayable }),
     ], unplayable ? null : () => this._play("track", track));
@@ -1039,6 +1070,7 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
 :host([narrow]) .nav[data-view="categories"] span { max-width: 60px; overflow: hidden; text-overflow: ellipsis; }
 :host([narrow]) footer { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; padding: 8px 10px 4px; }
 :host([narrow]) .now .cover { width: 44px; }
+:host([narrow]) main .row .time { display: none; } /* place pour le titre, à côté des deux boutons */
 :host([narrow]) .now .suggestion { margin-right: 3px; padding: 0; background: none; }
 :host([narrow]) .now .suggestion span { display: none; } /* sinon le mot, coupé, cache l'artiste */
 :host([narrow]) .center { display: contents; }

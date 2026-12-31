@@ -54,6 +54,8 @@ navigateur.
 - Aléatoire : le bouton passe d'éteint à aléatoire, puis à **intelligent** (étoiles) sur YouTube,
   SoundCloud et Deezer : tous les trois titres, HomeCine en glisse un qui ressemble aux vôtres,
   marqué « Suggestion ».
+- Le cœur d'un titre, dans une liste, l'ajoute aux « J'aime » ou l'en retire sans le lancer. Pour
+  retirer, il faut un HomeCine-Serv du 31/12/2026 ou plus récent.
 - Tous les utilisateurs de Home Assistant y ont accès.
 - Modification des lecteurs, Bluetooth du serveur, SendSpin, commandes et administration restent dans
   FrontHome.

@@ -495,6 +495,13 @@ async def test_page(hass, serveur, entree, hass_ws_client, hass_client, hass_cli
     assert not (await appel("library", kind="roots"))["success"]
 
     piste = {"source": "spotify", "sourceId": "x", "uri": "spotify:track:x", "title": "T"}
+    assert (await appel("like", track=piste, like=True))["success"]
+    assert serveur.appels == [("POST", "/library/saved/tracks", {"track": piste})]
+    assert (await appel("like", track={**piste, "sourceId": "a&b=c/é"}, like=False))["success"]
+    assert serveur.appels == [
+        ("DELETE", "/library/saved/tracks?source=spotify&sourceId=a%26b%3Dc/%C3%A9", None)]
+    assert not (await appel("like", track={"source": "spotify", "title": "T"}, like=False))["success"]
+    assert not serveur.appels
     await appel("play", player_id=1, media_type="track", item=piste)
     assert serveur.appels == [("POST", "/library/play", {
         "source": "spotify", "type": "track", "id": "x", "uri": "spotify:track:x",

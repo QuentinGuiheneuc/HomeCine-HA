@@ -97,7 +97,9 @@ async def async_setup_api(hass: HomeAssistant) -> None:
         ws_vban, ws_vban_select, ws_vban_stop, ws_vban_save, ws_vban_delete,
     ):
         websocket_api.async_register_command(hass, command)
-    for command in (ws_players, ws_streams, ws_library, ws_play, ws_playback_problem, ws_command, ws_subscribe):
+    for command in (
+        ws_players, ws_streams, ws_library, ws_play, ws_like, ws_playback_problem, ws_command, ws_subscribe,
+    ):
         websocket_api.async_register_command(hass, command)
 
 
@@ -307,6 +309,25 @@ async def ws_play(hass: HomeAssistant, msg: dict[str, Any]) -> Any:
     if item.get("uri"):
         body["uri"] = item["uri"]
     return await client.request("POST", "/library/play", body)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "homecine/like",
+        vol.Required("track"): vol.Schema(
+            {vol.Required(key): vol.All(str, vol.Length(min=1)) for key in ("source", "sourceId")},
+            extra=vol.ALLOW_EXTRA,
+        ),
+        vol.Required("like"): bool,
+    }
+)
+@_reply
+async def ws_like(hass: HomeAssistant, msg: dict[str, Any]) -> None:
+    client, track, path = _client(hass), msg["track"], "/library/saved/tracks"
+    if msg["like"]:
+        await client.request("POST", path, {"track": track})
+    else:
+        await client.request("DELETE", path, params={key: track[key] for key in ("source", "sourceId")})
 
 
 @websocket_api.websocket_command(
