@@ -351,9 +351,21 @@ async def test_aleatoire_intelligent(hass, serveur, entree, hass_ws_client):
     await attendre(hass, lambda: serveur.recus)
     assert serveur.recus == [{"method": "Lecteur.SetShuffle", "id": 2, "value": "smart"}]
     assert attributs()["smart_shuffle"] is False   # suit l'état reçu, pas la commande
-    await annoncer(shuffle=True, smart_shuffle=True)
+    assert "suggested" not in attributs()
+    await annoncer(shuffle=True, smart_shuffle=True, track={**FICHIERS["track"], "suggested": True})
     await attendre(hass, lambda: attributs().get("smart_shuffle") is True)
     assert attributs()["shuffle"] is True
+    assert attributs()["suggested"] is True
+
+    # La file garde la marque jusqu'à la page.
+    await ws.send_json_auto_id({"type": "homecine/subscribe"})
+    assert (await ws.receive_json())["success"]
+    file = {"method": "Lecteur.Queue", "id": 2, "queue": [{"title": "T", "suggested": True}], "previous": []}
+    await serveur.sockets[-1].send_json(file)
+    assert (await ws.receive_json())["event"] == file
+
+    await annoncer(shuffle=True, smart_shuffle=True)   # titre suivant, à l'utilisateur
+    await attendre(hass, lambda: "suggested" not in attributs())
 
     await annoncer(alive=False)
     await attendre(hass, lambda: "smart_shuffle" not in attributs())

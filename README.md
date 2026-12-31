@@ -52,7 +52,8 @@ navigateur.
 - « J'aime », playlists maison et comptes de musique sont ceux du compte HomeCine utilisé par
   l'intégration, ou ceux qu'on lui prête. Une source fermée à ce compte n'apparaît pas.
 - Aléatoire : le bouton passe d'éteint à aléatoire, puis à **intelligent** (étoiles) sur YouTube,
-  SoundCloud et Deezer : tous les trois titres, HomeCine en glisse un qui ressemble aux vôtres.
+  SoundCloud et Deezer : tous les trois titres, HomeCine en glisse un qui ressemble aux vôtres,
+  marqué « Suggestion ».
 - Tous les utilisateurs de Home Assistant y ont accès.
 - Modification des lecteurs, Bluetooth du serveur, SendSpin, commandes et administration restent dans
   FrontHome.

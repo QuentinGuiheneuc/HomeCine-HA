@@ -119,10 +119,14 @@ class HomeCinePlayer(MediaPlayerEntity):
         return self._player.get("shuffle")
 
     @property
-    def extra_state_attributes(self) -> dict[str, Any] | None:
-        # L'aléatoire de Home Assistant n'a que deux états. Absent : ce lecteur n'a pas le mode intelligent.
-        smart = self._player.get("smart_shuffle")
-        return None if smart is None else {"smart_shuffle": smart}
+    def extra_state_attributes(self) -> dict[str, Any]:
+        # L'aléatoire de Home Assistant n'a que deux états. `smart_shuffle` absent : ce lecteur n'a pas
+        # le mode intelligent ; `suggested` : titre en cours glissé par ce mode.
+        attributes = {
+            "smart_shuffle": self._player.get("smart_shuffle"),
+            "suggested": self._track.get("suggested"),
+        }
+        return {key: value for key, value in attributes.items() if value is not None}
 
     @property
     def repeat(self) -> RepeatMode | None:

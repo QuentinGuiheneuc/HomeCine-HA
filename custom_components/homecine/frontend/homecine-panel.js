@@ -67,6 +67,12 @@ function h(tag, props = {}, ...children) {
 const icon = (name) => h("ha-icon", { icon: name, "aria-hidden": "true" });
 const iconButton = (name, label, onclick, props = {}) =>
   h("button", { class: "icon", "aria-label": label, title: label, onclick, ...props }, icon(name));
+/** Ligne sous un titre, avec l'étiquette de ceux que l'aléatoire intelligent a glissés. */
+const sousTitre = (suggested, text) => [
+  suggested && h("span", { class: "suggestion", title: "Titre glissé par l'aléatoire intelligent" },
+    icon("mdi:creation"), h("span", {}, "Suggestion")),
+  text,
+].filter(Boolean);
 
 function time(seconds) {
   if (seconds == null || !Number.isFinite(seconds)) return "";
@@ -387,7 +393,7 @@ class HomeCinePanel extends HTMLElement {
 
     b.title.textContent = a.media_title
       || (state?.state === "unavailable" ? "HomeCine ne répond pas" : off ? "Lecteur arrêté" : "Rien en lecture");
-    b.artist.textContent = a.media_artist || "";
+    b.artist.replaceChildren(...sousTitre(a.suggested, a.media_artist));
     b.player.textContent = this._selected?.name || "Aucun lecteur";
     b.cover.replaceChildren(a.entity_picture
       ? h("img", { src: this._hass.hassUrl(a.entity_picture), alt: "" })
@@ -775,7 +781,8 @@ class HomeCinePanel extends HTMLElement {
       this._cover("track", track.coverUrl),
       h("div", { class: "text" },
         h("div", { class: "line title" }, track.title || "Sans titre"),
-        h("div", { class: "line sub" }, [(track.artists || []).join(", "), track.album].filter(Boolean).join(" · "))),
+        h("div", { class: "line sub" }, sousTitre(track.suggested,
+          [(track.artists || []).join(", "), track.album].filter(Boolean).join(" · ")))),
       track.source && h("span", { class: "src", title: sourceOf(track.source)[0] }, icon(sourceOf(track.source)[1])),
       h("span", { class: "time" }, track.durationMs ? time(track.durationMs / 1000) : ""),
     ];
@@ -862,6 +869,9 @@ ha-icon { --mdc-icon-size: 22px; display: inline-flex; flex: none; }
 .line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .title { font-weight: 600; }
 .sub, .time { color: var(--muted); font-size: 13px; }
+.suggestion { margin-right: 6px; padding: 1px 7px; border-radius: 999px; background: var(--raised); color: var(--accent);
+  font-size: 11px; font-weight: 600; }
+.suggestion ha-icon { --mdc-icon-size: 12px; margin-right: 3px; vertical-align: -2px; }
 .time { font-variant-numeric: tabular-nums; min-width: 38px; text-align: right; }
 .text { min-width: 0; flex: 1; }
 
@@ -1029,6 +1039,8 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
 :host([narrow]) .nav[data-view="categories"] span { max-width: 60px; overflow: hidden; text-overflow: ellipsis; }
 :host([narrow]) footer { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; padding: 8px 10px 4px; }
 :host([narrow]) .now .cover { width: 44px; }
+:host([narrow]) .now .suggestion { margin-right: 3px; padding: 0; background: none; }
+:host([narrow]) .now .suggestion span { display: none; } /* sinon le mot, coupé, cache l'artiste */
 :host([narrow]) .center { display: contents; }
 :host([narrow]) .transport { gap: 0; }
 :host([narrow]) .progress { grid-column: 1 / -1; order: 1; }
